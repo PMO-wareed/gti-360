@@ -483,6 +483,8 @@ GTI.LEXICON = {
 };
 GTI.SUPPLY_TERMS = ['supply of', 'supply and', 'supplying', 'procurement of equipment', 'purchase of devices', 'consumables', 'reagents', 'kits', 'devices', 'توريد', 'تأمين أجهزة', 'شراء أجهزة', 'مستلزمات', 'كواشف', 'محاليل', 'أجهزة طبية', 'مستهلكات'];
 GTI.MAINT_TERMS = ['maintenance', 'صيانة'];
+// Building / facility works: when present, a lab or hospital named in the title is the LOCATION, not the service bought.
+GTI.FACILITY_TERMS = ['building works', 'pipeline', 'pipes', 'valves', 'medical gas', 'hvac', 'elevator', 'الأنابيب', 'الصمامات', 'الغازات الطبية', 'شهادة السلامة', 'التكييف', 'المصاعد', 'أعمال التعديلات', 'ترميم', 'مقاولات'];
 GTI.HEALTH_CONTEXT = ['medical', 'health', 'hospital', 'clinic', 'patient', 'laborator', 'diagnostic', 'طبي', 'طبيه', 'صحي', 'صحيه', 'مستشفي', 'مستشفيات', 'مستوصف', 'مرضي', 'المرضى', 'مختبر', 'عياده'];
 GTI.SERVICE_MARKERS = ['service', 'services', 'testing', 'outsourc', 'operation', 'management', 'screening', 'care', 'nursing', 'خدمات', 'خدمه', 'خدمة', 'اجراء', 'إجراء', 'تشغيل', 'إسناد', 'اسناد', 'تقديم', 'فحص', 'رعاية', 'الرعايه'];
 GTI.SERVICE_GROUPS = ['lab', 'collection', 'genetics', 'screening', 'homecare', 'operations', 'health_procurement', 'staffing', 'research'];
@@ -572,11 +574,17 @@ window.GTI = window.GTI || {};
       const m = def.terms.filter(has);
       if (m.length) { hits[grp] = m; matched.push(...m); }
     });
-    const supply = G.SUPPLY_TERMS.filter(has); const maint = G.MAINT_TERMS.filter(has);
+    const supply = G.SUPPLY_TERMS.filter(has); const facility = (G.FACILITY_TERMS || []).filter(has);
+    const maint = G.MAINT_TERMS.filter(has).concat(facility);
     let serviceGroups = Object.keys(hits).filter(g => G.SERVICE_GROUPS.includes(g));
+    // Service markers are checked on text without adjective forms: "أجهزة تشغيلية" (operational devices) is not "تشغيل" (operation).
+    const markerText = text.replace(/تشغيلي[هة]?/g, ' ');
+    const hasMarker = G.SERVICE_MARKERS.some(t => { const n = E.norm(t); return /[a-z]/.test(n) ? has(t) : markerText.includes(n); });
     // "Supply of laboratory reagents" mentions the lab but buys goods: without an explicit
     // service marker, supply wording wins and the record is not treated as service delivery.
-    if ((supply.length || maint.length) && serviceGroups.length && !G.SERVICE_MARKERS.some(has)) serviceGroups = [];
+    if ((supply.length || maint.length) && serviceGroups.length && !hasMarker) serviceGroups = [];
+    // Building / facility works in a lab or hospital: the lab is the location, not the service.
+    if (facility.length && serviceGroups.length) { serviceGroups = []; }
     const capIndex = {}; (capabilities || G.CAPABILITIES).forEach(c => (capIndex[c.id] = c));
     const caps = [...new Set(Object.keys(hits).flatMap(g => G.LEXICON[g].caps))].map(id => capIndex[id]).filter(Boolean);
     const notes = [];
@@ -856,6 +864,7 @@ window.GTI = window.GTI || {};
     G.SOURCES.forEach(s => { if (!db.sources.find(x => x.id === s.id)) db.sources.push(JSON.parse(JSON.stringify(s))); });
     S.db = db;
     if (env === 'demo' && !db.meta.seeded && G.demo) { G.demo.seed(S); db.meta.seeded = true; ENV_COLLS.forEach(c => S.save(c)); }
+    if (env === 'prod') S.syncPublished();
   };
 
   S.save = function (coll) {
@@ -918,6 +927,62 @@ window.GTI = window.GTI || {};
     S.audit(prev ? 'update' : 'create', next.id, opts.auditNote || (changes.map(c => c.type).join(', ') || (prev ? 'edit (no meaningful change)' : 'created')));
     ['opportunities', 'versions', 'changes', 'notifications'].forEach(S.save);
     return next;
+  };
+
+  /* Ingest one source row (file import or published snapshot): validate, dedupe, merge without overwriting, classify.
+     opts: { label, url, verified: { by, at, note }, inferred: [field] }. Returns 'created' | 'merged' | rejection text. */
+  S.IMPORT_FIELDS = ['kind', 'titleOriginal', 'titleAr', 'titleEn', 'issuingEntity', 'beneficiaryEntity', 'referenceNumber', 'tenderNumber', 'procurementType', 'region', 'city', 'publicationDate', 'deadlineDate', 'deadlineTime',
+    'contractDuration', 'docFee', 'valuePublished', 'valueAwarded', 'awardedCompany', 'awardDate', 'contractExpiry', 'expectedPublication', 'expectedSubmission', 'expectedAward', 'scope', 'eligibility', 'technicalReq',
+    'licenses', 'accreditations', 'guarantees', 'officialPlatform', 'officialUrl', 'secondaryUrl', 'planSourceUrl', 'awardSourceUrl', 'owner'];
+  S.ingestRow = function (r, opts) {
+    const now = S.nowIso(); const label = opts.label; const out = { conflicts: 0, notes: [] };
+    const rec = { kind: ['tender', 'plan', 'award'].includes(r.kind) ? r.kind : 'tender', evidence: {}, gates: {}, scoreInputs: {}, documents: [], checklist: [], conflicts: [], sourceRecords: [], comments: [] };
+    S.IMPORT_FIELDS.forEach(k => { if (k !== 'kind' && !E.isEmpty(r[k])) rec[k] = typeof r[k] === 'string' ? r[k].trim() : r[k]; });
+    ['docFee', 'valuePublished', 'valueAwarded'].forEach(k => { if (rec[k] != null) { const n = Number(String(rec[k]).replace(/[, ]/g, '')); if (isNaN(n)) delete rec[k]; else rec[k] = n; } });
+    if (!rec.titleOriginal || !rec.issuingEntity) return Object.assign(out, { result: 'rejected', notes: ['title and issuing entity are required'] });
+    const bad = ['officialUrl', 'secondaryUrl', 'planSourceUrl', 'awardSourceUrl'].filter(k => rec[k] && !E.checkUrl(rec[k]).ok);
+    if (bad.length) { bad.forEach(k => delete rec[k]); out.notes.push('invalid URL removed (' + bad.join(', ') + ')'); }
+    if (rec.region && !G.REGIONS[rec.region]) { const hit = Object.entries(G.REGIONS).find(([, v]) => v.some(n => E.same(n, rec.region))); rec.region = hit ? hit[0] : undefined; }
+    const inferred = opts.inferred || [];
+    Object.keys(rec).filter(k => S.IMPORT_FIELDS.includes(k) && k !== 'kind').forEach(k => (rec.evidence[k] = inferred.includes(k)
+      ? { origin: 'rule', note: 'Inferred from the entity / title name, not printed on the source page', at: now }
+      : { origin: 'source', url: rec.officialUrl || opts.url || null, note: label, at: now }));
+    rec.verification = 'pending_manual';
+    if (opts.verified && rec.officialUrl) {
+      rec.verification = 'officially_verified'; rec.verifiedBy = opts.verified.by; rec.lastVerifiedAt = opts.verified.at; rec.linkValidatedAt = opts.verified.at; rec.verificationNote = opts.verified.note;
+      rec.evidence.verification = { origin: 'source', url: rec.officialUrl, note: opts.verified.note, at: opts.verified.at, by: opts.verified.by };
+      rec.confidence = 'high';
+    }
+    rec.sourceRecords = [{ label, at: now, url: rec.officialUrl || rec.secondaryUrl || opts.url || null, payload: r }];
+    const dup = E.findDuplicate(rec, S.db.opportunities);
+    if (dup && dup.certainty === 'exact') {
+      const m = E.merge(dup.match, rec, label, now);
+      S.upsertOpp(m.merged, { auditNote: 'merge: ' + label, source: opts.source || 'import' });
+      return Object.assign(out, { result: 'merged', conflicts: m.conflicts.length });
+    }
+    if (dup) rec.possibleDuplicateOf = dup.match.id;
+    const c = E.classify(rec, S.g.capabilities); rec.classification = c; rec.oppType = c.type; rec.entity = c.entity || 'WG'; rec.fit = c.fit;
+    ['oppType', 'entity', 'fit'].forEach(k => (rec.evidence[k] = { origin: 'rule', note: 'Rule-based classifier', at: now }));
+    S.upsertOpp(rec, { source: opts.source || 'import', auditNote: (opts.source || 'import') + ': ' + label });
+    return Object.assign(out, { result: 'created' });
+  };
+
+  /* Bring the shared published snapshot (js/published.js) into PRODUCTION, once per snapshot version. */
+  S.syncPublished = function () {
+    const P = G.PUBLISHED;
+    if (S.env !== 'prod' || !P || !Array.isArray(P.records) || S.db.meta.publishedVersion === P.version) return null;
+    const res = { created: 0, merged: 0, conflicts: 0, rejected: 0 };
+    const verified = { by: 'GTI 360 shared snapshot', at: P.capturedAt, note: 'Values read from the official Etimad visitor page on ' + P.capturedAt.slice(0, 10) };
+    P.records.forEach(r => {
+      const x = S.ingestRow(r, { label: P.label, source: 'published', verified, inferred: P.inferred });
+      if (x.result === 'created') res.created++; else if (x.result === 'merged') { res.merged++; res.conflicts += x.conflicts; } else res.rejected++;
+    });
+    S.db.meta.publishedVersion = P.version; S.db.meta.publishedAt = P.capturedAt; S.save('meta');
+    S.db.syncRuns.unshift({ id: S.uid('R'), sourceId: 'etimad', at: S.nowIso(), outcome: res.rejected ? 'partial' : 'success', retrieved: P.records.length, added: res.created, modified: res.merged,
+      by: 'GTI 360 shared snapshot', note: P.label });
+    S.save('syncRuns');
+    S.audit('published_sync', null, `${P.label}: ${res.created} created, ${res.merged} merged, ${res.conflicts} conflicts, ${res.rejected} rejected`);
+    return res;
   };
 
   S.deleteOpp = function (id) {
@@ -993,6 +1058,44 @@ window.GTI = window.GTI || {};
       Object.assign(et, { status: 'partial', lastAttempt: iso(0), lastSuccess: null });
       S.save('syncRuns'); S.save('sources');
     },
+  };
+})(window.GTI);
+
+</script>
+<script>
+/* js/published.js */
+/* WAREED | GTI 360 — shared snapshot of REAL public tenders.
+   Every value below was read on the capture date from the official Etimad visitor pages linked in officialUrl.
+   Loaded into the PRODUCTION environment only; each browser imports a snapshot version once, and later
+   snapshots merge into existing records (conflicts are flagged, never overwritten).
+   To refresh: replace RECORDS, bump version and capturedAt, then run build-single.ps1. */
+'use strict';
+(function (G) {
+  const ET = 'https://tenders.etimad.sa/Tender/DetailsForVisitor?STenderId=';
+  const KFHJ = { issuingEntity: 'مستشفى الملك فهد بجدة', titleOriginal: 'مجموعة تحاليل خارجية', procurementType: 'DIRECT', region: 'MAK', city: 'جدة',
+    publicationDate: '2026-11-30', deadlineDate: '2026-12-14', deadlineTime: '10:00', docFee: 200 };
+  G.PUBLISHED = {
+    version: '2026-12-09.1',
+    capturedAt: '2026-12-09T12:30:00Z',
+    label: 'Etimad visitor pages — snapshot 2026-12-09',
+    // fields not printed on the source page but inferred by us (e.g. region from the entity's city) are listed here, so their evidence is marked as inferred
+    inferred: ['region', 'city'],
+    records: [
+      Object.assign({}, KFHJ, { referenceNumber: '261139011334', tenderNumber: 'ORN0000019849', contractDuration: '90 يوم', officialUrl: ET + 'EgwqWQcPMtfrmT4fF*@@**9jtA==' }),
+      Object.assign({}, KFHJ, { referenceNumber: '261139011354', officialUrl: ET + 'moBX4MsFDuVxpj1Sm49CPw==' }),
+      Object.assign({}, KFHJ, { referenceNumber: '261139011358', officialUrl: ET + 'JwEGPaoUCAaNeK*@@**c*@@**1c2ZQ==' }),
+      Object.assign({}, KFHJ, { referenceNumber: '261139011361', officialUrl: ET + 'JKmCI1rjjdgV8eAJ4A5o1A==' }),
+      { titleOriginal: 'تشغيل وصيانة مختبرات صحة البيئة بأمانة الأحساء', issuingEntity: 'أمانة محافظة الأحساء', referenceNumber: '260939008055', tenderNumber: '18-1448',
+        procurementType: 'PUBLIC', region: 'EAS', city: 'الأحساء', publicationDate: '2026-12-07', deadlineDate: '2027-01-07', deadlineTime: '09:59', docFee: 1000,
+        contractDuration: '60 شهر', guarantees: 'ضمان ابتدائي مطلوب؛ الضمان النهائي 5%', officialUrl: ET + 'LgpplIq4dmvbl3eTIUqD5A==' },
+      { titleOriginal: 'KR1782 توريد مستلزمات وأجهزة تشغيلية لأعمال الترشيح بالمختبرات لمركز الملك عبدالله العالمي للأبحاث الطبية بالرياض',
+        issuingEntity: 'جامعة الملك سعود بن عبدالعزيز للعلوم الصحية', referenceNumber: '261239000618', tenderNumber: 'KAIMRC-R/KR1782-LO-2026', procurementType: 'DIRECT',
+        region: 'RIY', city: 'الرياض', publicationDate: '2026-12-08', deadlineDate: '2026-12-20', deadlineTime: '09:59', docFee: 200, contractDuration: '90 يوم',
+        officialUrl: ET + 'GE2QiP6lu5onfhp8MSKesw==' },
+      { titleOriginal: 'فحص جميع الأنابيب والصمامات للغازات الطبية وإصدار شهادة السلامة في مبنى المختبر المركزي بمدينة الملك عبدالعزيز الطبية بالرياض بالشؤون الصحية بوزارة الحرس الوطني',
+        issuingEntity: 'الشؤون الصحية بوزارة الحرس الوطني', referenceNumber: '261239001382', tenderNumber: '2281169', procurementType: 'DIRECT', region: 'RIY', city: 'الرياض',
+        publicationDate: '2026-12-06', deadlineDate: '2026-12-13', deadlineTime: '09:59', docFee: 200, contractDuration: '120 يوم', officialUrl: ET + '2Kmbuh7Q3qFhlz9cfT9mUw==' },
+    ],
   };
 })(window.GTI);
 
@@ -1787,7 +1890,8 @@ window.GTI = window.GTI || {};
       m.needVerif ? `${m.needVerif} ${T2('record(s) still require verification.', 'سجل يتطلب التحقق.')}` : '',
       `${T2('Source coverage', 'تغطية المصادر')}: ${m.srcOp}/${m.srcTotal} ${T2('operational', 'تعمل')}; ${m.srcTotal - m.srcChecked} ${T2('never monitored — absence of records there is not absence of opportunities.', 'لم تتم مراقبتها — غياب السجلات لا يعني غياب الفرص.')}`,
     ].filter(Boolean);
-    el.innerHTML = head(t('m_command'), `${T2('As of', 'حتى')} ${U.dt(new Date().toISOString())} · Asia/Riyadh · ${T2('every figure is calculated from stored records and drills down', 'كل رقم محسوب من السجلات المخزنة ويمكن التعمق فيه')}`, newBtns()) + `
+    el.innerHTML = head(t('m_command'), `${T2('As of', 'حتى')} ${U.dt(new Date().toISOString())} · Asia/Riyadh · ${T2('every figure is calculated from stored records and drills down', 'كل رقم محسوب من السجلات المخزنة ويمكن التعمق فيه')}`, newBtns()) +
+      (S().env === 'prod' && S().db.meta.publishedAt ? `<div class="infobox small">${T2('Shared Etimad snapshot captured', 'لقطة اعتماد المشتركة ملتقطة في')} <b>${U.dt(S().db.meta.publishedAt)}</b> — ${G.PUBLISHED ? G.PUBLISHED.records.length : 0} ${T2('real tenders, each linked to its official page. Your own edits stay in this browser.', 'منافسة حقيقية، لكل منها رابط صفحتها الرسمية. تعديلاتك تبقى في هذا المتصفح.')} <a href="#/register">${T2('Open register', 'فتح السجل')} →</a></div>` : '') + `
       <div class="kpis">
         ${kpi(t('k_active'), m.active, r + 'preset=active')}${kpi(t('k_new_today'), m.newToday, r + 'preset=today_new')}${kpi(t('k_updates_today'), m.updatesToday, r + 'preset=updated')}
         ${kpi(t('k_core'), m.core, r + 'preset=active&fit=P1')}${kpi(t('k_need_verif'), m.needVerif, r + 'preset=pending_verif', m.needVerif ? 'warn' : '')}
@@ -2068,10 +2172,8 @@ window.GTI = window.GTI || {};
   };
 
   /* ======== Import (§5 file imports, §23 dedup) ======== */
-  const IMPORT_FIELDS = ['kind', 'titleOriginal', 'titleAr', 'titleEn', 'issuingEntity', 'beneficiaryEntity', 'referenceNumber', 'tenderNumber', 'procurementType', 'region', 'city', 'publicationDate', 'deadlineDate', 'deadlineTime',
-    'contractDuration', 'docFee', 'valuePublished', 'valueAwarded', 'awardedCompany', 'awardDate', 'contractExpiry', 'expectedPublication', 'expectedSubmission', 'expectedAward', 'scope', 'eligibility', 'technicalReq',
-    'licenses', 'accreditations', 'officialPlatform', 'officialUrl', 'secondaryUrl', 'planSourceUrl', 'awardSourceUrl', 'owner'];
   V.import = function (el) {
+    const IMPORT_FIELDS = S().IMPORT_FIELDS;
     if (!S().can('import')) { el.innerHTML = `<div class="empty">${T2('Your role cannot import.', 'صلاحيتك لا تسمح بالاستيراد.')}</div>`; return; }
     el.innerHTML = head(t('import'), T2('CSV (UTF-8) or JSON. Imported records start as "Pending Manual Verification". Duplicates are merged as additional source records; conflicting values are flagged, never overwritten.', 'CSV أو JSON. السجلات المستوردة تبدأ "بانتظار التحقق اليدوي". المكررات تُدمج وتُسجل التعارضات.')) +
       `<section class="panel"><div class="formrow"><label class="fld"><span>${T2('Source label (e.g. "Etimad export 2026-12-09")', 'وصف المصدر')}</span><input id="sl" class="w100"></label>
@@ -2087,23 +2189,11 @@ window.GTI = window.GTI || {};
         if (/\.json$/i.test(f.name)) { const j = JSON.parse(txt); rows = Array.isArray(j) ? j : j.opportunities || []; }
         else { const csv = U.parseCSV(txt); const hdr = csv.shift().map(h => h.trim()); rows = csv.map(r => Object.fromEntries(hdr.map((h, i) => [h, (r[i] || '').trim()]))); }
       } catch (e) { return U.toast(T2('Could not parse file: ', 'تعذر قراءة الملف: ') + e.message, 'err'); }
-      const res = { created: 0, merged: 0, conflicts: 0, rejected: [] }; const now = S().nowIso();
+      const res = { created: 0, merged: 0, conflicts: 0, rejected: [] };
       rows.forEach((r, i) => {
-        const rec = { kind: ['tender', 'plan', 'award'].includes(r.kind) ? r.kind : 'tender', evidence: {}, gates: {}, scoreInputs: {}, documents: [], checklist: [], conflicts: [], sourceRecords: [], comments: [] };
-        IMPORT_FIELDS.forEach(k => { if (k !== 'kind' && !E.isEmpty(r[k])) rec[k] = typeof r[k] === 'string' ? r[k].trim() : r[k]; });
-        ['docFee', 'valuePublished', 'valueAwarded'].forEach(k => { if (rec[k] != null) { const n = Number(String(rec[k]).replace(/[, ]/g, '')); if (isNaN(n)) delete rec[k]; else rec[k] = n; } });
-        if (!rec.titleOriginal || !rec.issuingEntity) return res.rejected.push(`#${i + 2}: ${T2('title and issuing entity are required', 'العنوان والجهة مطلوبان')}`);
-        const bad = ['officialUrl', 'secondaryUrl', 'planSourceUrl', 'awardSourceUrl'].filter(k => rec[k] && !E.checkUrl(rec[k]).ok);
-        if (bad.length) { bad.forEach(k => delete rec[k]); res.rejected.push(`#${i + 2}: ${T2('invalid URL removed', 'أزيل رابط غير صالح')} (${bad.join(', ')})`); }
-        if (rec.region && !G.REGIONS[rec.region]) { const hit = Object.entries(G.REGIONS).find(([, v]) => v.some(n => E.same(n, rec.region))); rec.region = hit ? hit[0] : undefined; }
-        Object.keys(rec).filter(k => IMPORT_FIELDS.includes(k) && k !== 'kind').forEach(k => (rec.evidence[k] = { origin: 'source', note: 'Imported: ' + label, at: now }));
-        rec.verification = 'pending_manual'; rec.sourceRecords = [{ label, at: now, url: rec.officialUrl || rec.secondaryUrl || null, payload: r }];
-        const dup = E.findDuplicate(rec, S().db.opportunities);
-        if (dup && dup.certainty === 'exact') { const m = E.merge(dup.match, rec, label, now); S().upsertOpp(m.merged, { auditNote: 'import merge: ' + label, source: 'import' }); res.merged++; res.conflicts += m.conflicts.length; return; }
-        if (dup) rec.possibleDuplicateOf = dup.match.id;
-        const c = E.classify(rec, S().g.capabilities); rec.classification = c; rec.oppType = c.type; rec.entity = c.entity || 'WG'; rec.fit = c.fit;
-        ['oppType', 'entity', 'fit'].forEach(k => (rec.evidence[k] = { origin: 'rule', note: 'Rule-based classifier', at: now }));
-        S().upsertOpp(rec, { source: 'import', auditNote: 'import: ' + label }); res.created++;
+        const x = S().ingestRow(r, { label: 'Imported: ' + label, source: 'import' });
+        x.notes.forEach(n => res.rejected.push(`#${i + 2}: ${n}`));
+        if (x.result === 'created') res.created++; else if (x.result === 'merged') { res.merged++; res.conflicts += x.conflicts; }
       });
       S().audit('import', null, `${label}: ${res.created} created, ${res.merged} merged, ${res.conflicts} conflicts, ${res.rejected.length} issues`);
       el.querySelector('#out').innerHTML = `<div class="infobox"><b>${res.created}</b> ${T2('created', 'أنشئت')} · <b>${res.merged}</b> ${T2('merged into existing', 'دُمجت')} · <b>${res.conflicts}</b> ${T2('conflicts flagged', 'تعارضات')}
