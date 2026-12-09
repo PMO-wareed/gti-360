@@ -611,6 +611,13 @@ window.GTI = window.GTI || {};
     } else if (maint.length && !serviceGroups.length) {
       type = healthContext ? 'maintenance' : 'other'; fit = 'EXCLUDED';
       notes.push(facility.length ? 'Facility / building works — outside Wareed scope (excluded).' : 'Maintenance / calibration — outside Wareed scope (excluded).');
+    } else if (serviceGroups.length && supply.length && ['lab', 'collection', 'genetics', 'screening', 'homecare'].some(g => serviceGroups.includes(g)) &&
+               Math.min(...supply.map(t => text.indexOf(E.norm(t))).filter(i => i >= 0)) <
+               Math.min(...G.SERVICE_MARKERS.map(t => markerText.indexOf(E.norm(t))).filter(i => i >= 0).concat([Infinity]))) {
+      // Supply-led tender (e.g. a large NUPCO tender) whose scope ALSO requires lab / home-care services:
+      // Wareed cannot bid alone (no supply activity) but can join the main bidder as the service partner.
+      type = 'partnership'; fit = 'P3'; entity = 'PARTNER';
+      notes.push('Supply-led tender that includes Wareed services — complementary partnership with the main supplier.');
     } else if (serviceGroups.length) {
       const order = ['genetics', 'lab', 'collection', 'screening', 'homecare', 'health_procurement', 'operations', 'staffing', 'research'];
       const top = order.find(g => hits[g]);
@@ -973,6 +980,11 @@ window.GTI = window.GTI || {};
     if (dup) rec.possibleDuplicateOf = dup.match.id;
     const c = E.classify(rec, S.g.capabilities); rec.classification = c; rec.oppType = c.type; rec.entity = c.entity || 'WG'; rec.fit = c.fit;
     ['oppType', 'entity', 'fit'].forEach(k => (rec.evidence[k] = { origin: 'rule', note: 'Rule-based classifier', at: now }));
+    // Analyst judgement shipped with a snapshot record overrides the rule, and is labelled as such.
+    if (r.analyst && typeof r.analyst === 'object') {
+      ['oppType', 'entity', 'fit'].forEach(k => { if (r.analyst[k]) { rec[k] = r.analyst[k]; rec.evidence[k] = { origin: 'user', note: 'Analyst judgement: ' + (r.analyst.note || ''), at: now, by: opts.label }; } });
+      if (r.analyst.note) rec.analystNote = r.analyst.note;
+    }
     S.upsertOpp(rec, { source: opts.source || 'import', auditNote: (opts.source || 'import') + ': ' + label });
     return Object.assign(out, { result: 'created' });
   };
@@ -999,9 +1011,16 @@ window.GTI = window.GTI || {};
       });
     });
     S.db.meta.publishedVersion = P.version; S.db.meta.publishedAt = P.capturedAt; S.save('meta');
-    S.db.syncRuns.unshift({ id: S.uid('R'), sourceId: 'etimad', at: S.nowIso(), outcome: res.rejected ? 'partial' : 'success', retrieved: P.records.length, added: res.created, modified: res.merged,
-      by: 'GTI 360 shared snapshot', note: P.label });
-    S.save('syncRuns');
+    // Per-source monitoring result of this snapshot: status, access notes and one logged cycle per source checked.
+    Object.entries(P.sources || {}).forEach(([id, st]) => {
+      const s = S.db.sources.find(x => x.id === id); if (!s) return;
+      ['status', 'connector', 'authStatus', 'domainVerified', 'notes', 'url', 'domain'].forEach(k => { if (st[k] !== undefined) s[k] = st[k]; });
+      s.lastAttempt = P.capturedAt; if (st.outcome !== 'blocked') s.lastSuccess = P.capturedAt;
+      const added = P.records.filter(r => (r.officialPlatform || 'etimad') === id).length;
+      S.db.syncRuns.unshift({ id: S.uid('R'), sourceId: id, at: P.capturedAt, outcome: st.outcome || 'full', retrieved: st.reviewed ?? null, added, modified: 0,
+        error: st.outcome === 'blocked' ? st.notes : '', note: st.outcome === 'blocked' ? '' : st.notes, by: 'GTI 360 shared snapshot' });
+    });
+    S.save('sources'); S.save('syncRuns');
     S.audit('published_sync', null, `${P.label}: ${res.created} created, ${res.merged} merged, ${res.conflicts} conflicts, ${res.rejected} rejected, ${res.withdrawn} withdrawn`);
     return res;
   };
@@ -1085,26 +1104,71 @@ window.GTI = window.GTI || {};
 </script>
 <script>
 /* js/published.js */
-/* WAREED | GTI 360 — shared snapshot of REAL public tenders.
-   Every value below was read on the capture date from the official Etimad visitor page linked in officialUrl.
+/* WAREED | GTI 360 — shared snapshot of REAL public opportunities.
+   Every value below was read on the capture date from the official page linked in officialUrl.
    Loaded into the PRODUCTION environment only; each browser applies a snapshot version once. Later snapshots merge
    into existing records (conflicts are flagged, never overwritten) and can withdraw earlier records.
-   Selection policy (PMO, 2026-12-09): service tenders only — no supply, spare parts, maintenance or facility works.
-   To refresh: replace records / withdrawn, bump version and capturedAt, then run build-single.ps1. */
+   Selection policy (PMO, 2026-12-09): services only — no supply, spare parts, maintenance or facility works —
+   EXCEPT large supply-led tenders that include lab / home-care services (partnership, P3), and strategic PPP /
+   investment opportunities. `analyst` = analyst judgement that overrides the rule-based classifier (labelled in the record).
+   To refresh: replace records / withdrawn / sources, bump version and capturedAt, then run build-single.ps1. */
 'use strict';
 (function (G) {
   const ET = 'https://tenders.etimad.sa/Tender/DetailsForVisitor?STenderId=';
+  const NUPCO_PLAN = 'https://www.nupco.com/%d8%a7%d9%84%d9%85%d9%86%d8%a7%d9%81%d8%b3%d8%a7%d8%aa/tenders-plan/';
+  const NUPCO = 'الشركة الوطنية للشراء الموحد (نوبكو)';
   G.PUBLISHED = {
-    version: '2026-12-09.2',
-    capturedAt: '2026-12-09T12:50:00Z',
-    label: 'Etimad visitor pages — snapshot 2026-12-09 (services only)',
+    version: '2026-12-09.3',
+    capturedAt: '2026-12-09T13:40:00Z',
+    label: 'GTI 360 snapshot 2026-12-09 — Etimad, NUPCO, NCP, MOH, Invest Saudi',
     inferred: [],
     records: [
-      { titleOriginal: 'تقديم خدمات الكشف الطبي الخاص بالتوظيف', issuingEntity: 'هيئة التأمين', referenceNumber: '261239001885', tenderNumber: '2026-478',
+      /* ---- Etimad: open service tender ---- */
+      { officialPlatform: 'etimad', titleOriginal: 'تقديم خدمات الكشف الطبي الخاص بالتوظيف', issuingEntity: 'هيئة التأمين', referenceNumber: '261239001885', tenderNumber: '2026-478',
         procurementType: 'PUBLIC', region: 'MULTI', city: 'الرياض، جدة، الدمام', publicationDate: '2026-12-09', deadlineDate: '2026-12-27', deadlineTime: '10:00',
         docFee: 1000, contractDuration: '12 شهر', guarantees: 'ضمان ابتدائي مطلوب؛ الضمان النهائي 5%',
         scope: 'تقديم الكشف الطبي المهني الخاص بالمرشحين الجدد، ويشمل فحوصات منها صورة الدم الكاملة (CBC). مكان التنفيذ: الرياض، جدة، الدمام.',
         officialUrl: ET + 'aXJvi7MLQEu+9xDcuAA7Dw==' },
+
+      /* ---- NUPCO tender plan: supply-led lab tenders → complementary lab-services partnership ---- */
+      { kind: 'plan', officialPlatform: 'nupco', issuingEntity: NUPCO, beneficiaryEntity: 'مستشفيات التجمعات الصحية الحكومية التابعة لوزارة الصحة', region: 'MULTI',
+        titleOriginal: 'منافسة خدمات تأمين وتوريد أجهزة مع محاليل ومستهلكات المختبرات العامة لمستشفيات التجمعات الصحية الحكومية التابعة لوزارة الصحة بنظام القيمة الثابتة لكل نتيجة مؤكدة GPPRR (المرحلة الثانية)',
+        expectedSubmission: '2026-12-01', expectedAward: '2027-04-01',
+        scope: 'خطة منافسات نوبكو — شهر أكتوبر (ربيع الثاني - جمادى الأول) 1448هـ، بند 24: أجهزة مع محاليل ومستهلكات للمختبرات العامة في مستشفيات التجمعات الصحية، بالدفع مقابل كل نتيجة مؤكدة. التاريخ المتوقع لفتح العروض 01/12/2026 ولإعلان النتائج 01/04/2027. لم تظهر في قائمة المنافسات المطروحة بتاريخ 09/12/2026.',
+        officialUrl: NUPCO_PLAN,
+        analyst: { oppType: 'partnership', fit: 'P3', entity: 'PARTNER', note: 'Supply-led national lab tender (reagent/analyser vendors bid). Wareed has no supply activity — opportunity is to partner with a bidding vendor for lab operation, overflow / reference testing and sample logistics.' } },
+      { kind: 'plan', officialPlatform: 'nupco', issuingEntity: NUPCO, region: 'MULTI',
+        titleOriginal: 'الاتفاقية الاطارية المفتوحة لتأمين وتوريد محاليل ومستهلكات خاصة بالتدفق الخلوي والتطابق النسيجي والجينات مع الأجهزة بنظام اتفاقية محاليل مقابل أجهزة (Reagent deal)',
+        procurementType: 'OTHER', expectedSubmission: '2026-12-01', expectedAward: '2027-04-01',
+        scope: 'خطة منافسات نوبكو — شهر أكتوبر 1448هـ، بند 23: اتفاقية إطارية لمحاليل التدفق الخلوي والتطابق النسيجي والجينات مع الأجهزة (محاليل مقابل أجهزة). التاريخ المتوقع لفتح العروض 01/12/2026 ولإعلان النتائج 01/04/2027.',
+        officialUrl: NUPCO_PLAN,
+        analyst: { oppType: 'partnership', fit: 'P3', entity: 'PARTNER', note: 'Supply framework in Wareed specialties (flow cytometry, HLA, genetics). Partner with a bidding vendor for specialised / send-out testing.' } },
+
+      /* ---- NCP / MOH PPP projects (Wareed not among qualified bidders → partner / subcontract) ---- */
+      { officialPlatform: 'moh', titleOriginal: 'National Chronic Kidney Disease and Dialysis Care Services Project (PPP)', issuingEntity: 'وزارة الصحة ووزارة الدفاع والمركز الوطني للتخصيص',
+        procurementType: 'OTHER', region: 'MULTI', publicationDate: '2026-05-04', contractDuration: '6 years',
+        scope: 'PPP for chronic kidney disease and dialysis care: at least 11,500 target beneficiaries; private partner provides facilities, equipment, health IT and staff for in-centre and home dialysis. 04 Oct 2026: 12 qualified bidders proceed to the next competition stages — National Medical Care & NephroTech; DiMed Saudi, SMC & Saedan; Gulf Medical & B. Braun; NephroPlus & Faisaliah Medical Systems; Weigao & Anfas; Burjeel Arabia; DaVita; Diaverum; NephroCare Saudi; US Renal Care; Dr. Sulaiman Al Habib; Al Mana General Hospitals.',
+        officialUrl: 'https://www.moh.gov.sa/en/ministry/mediacenter/news/pages/news-2026-10-04-001.aspx',
+        secondaryUrl: 'https://www.moh.gov.sa/en/ministry/mediacenter/ads/pages/ads-2026-05-04-001.aspx',
+        analyst: { oppType: 'ppp', fit: 'P3', entity: 'PARTNER', note: 'Qualification closed (Wareed not qualified). Approach qualified consortia now for lab testing of dialysis patients and home-dialysis nursing as subcontractor.' } },
+      { officialPlatform: 'ncp', titleOriginal: 'استكمال وتشغيل مستشفى جامعة أم القرى (شراكة بين القطاعين العام والخاص)', titleEn: 'Completion and Operation of Umm Al-Qura University Hospital (PPP)',
+        issuingEntity: 'جامعة أم القرى والمركز الوطني للتخصيص', procurementType: 'OTHER', region: 'MAK', city: 'مكة المكرمة',
+        scope: 'PPP to complete and operate Umm Al-Qura University Hospital, Makkah Region. EOI stage closed; 28 Sep 2026 NCP published 73 interested companies incl. 14 operators (AMI, Andalusia, Aster DM, Dallah, Dr. Sulaiman Al Habib, Fakeeh Care, InterHealth Canada, Saudi German Hospital, National Medical Care, Specialized Medical Company, Tamkeen, Twareat, IGHS, Marengo Asia) and 5 equipment & services companies.',
+        officialUrl: 'https://ncp.gov.sa/en/MediaCenter/News/Pages/EOIResult-UmmAlQura-Uni-Hospital.aspx',
+        analyst: { oppType: 'ppp', fit: 'P3', entity: 'PARTNER', note: 'Wareed did not submit an EOI. Route: hospital-lab / diagnostics partner to a shortlisted operator. Press reports an RFQ stage for EOI applicants (not confirmed on an NCP page).' } },
+
+      /* ---- Invest Saudi: healthcare investment opportunity ---- */
+      { officialPlatform: 'investsaudi', titleOriginal: 'Integrated Private Hospital', issuingEntity: 'Invest Saudi (Ministry of Investment)', procurementType: 'OTHER', region: 'NOR', city: 'Arar',
+        valuePublished: 104630000,
+        scope: 'A 100-bed specialized private hospital in Arar, Northern Borders. Published investment size 104,630,000 (currency not printed), payback period 3.90, IRR 27.76%.',
+        officialUrl: 'https://investsaudi.sa/investment-opportunities?sectorId=healthcare-and-life-sciences#business-opportunities',
+        analyst: { oppType: 'investment', fit: 'P2', entity: 'WG', note: 'Wareed Group investment lead; in-house lab and home-care services fit the hospital model.' } },
+
+      /* ---- Award (competitor intelligence) ---- */
+      { kind: 'award', officialPlatform: 'moh', titleOriginal: 'MoH Awards SABIC Mental Health Hospital Operations Contract', issuingEntity: 'وزارة الصحة والمركز الوطني للتخصيص',
+        awardDate: '2026-06-19', awardedCompany: 'SEH Healthcare (SMC Healthcare) with Dr. Ebel Group and Health Gates Complex',
+        scope: 'PPP operations contract for the SABIC Mental Health Hospital.', officialUrl: 'https://www.moh.gov.sa/en/ministry/mediacenter/news/pages/news-2026-06-19-001.aspx',
+        analyst: { oppType: 'hist_award', fit: 'P3', entity: 'PARTNER', note: 'Competitor intelligence; possible lab-services subcontract with the operator.' } },
     ],
     // Shipped in snapshot 2026-12-09.1 and judged unsuitable by PMO (supply / maintenance / non-medical lab).
     withdrawn: [
@@ -1116,6 +1180,27 @@ window.GTI = window.GTI || {};
       { ref: '261239000618', reason: 'Supply tender' },
       { ref: '261239001382', reason: 'Facility maintenance / inspection works' },
     ],
+    // What was actually checked in this cycle, per source (shown on the Sources page).
+    sources: {
+      etimad: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', reviewed: 70, authStatus: 'Public visitor pages — no login',
+        notes: 'Healthcare activity (TenderActivityId=11) + keyword searches. Almost all healthcare tenders are supply / spare parts (excluded).' },
+      nupco: { status: 'partial', connector: 'html', domainVerified: true, outcome: 'partial', reviewed: 24, authStatus: 'Lists public; bidding via iNUPCO / SADA (supplier login)',
+        notes: 'Open list: 24 direct purchases, all supply. Tender plan read: 2 lab partnership items recorded.' },
+      healthholding: { status: 'auth_required', connector: 'portal', domainVerified: true, outcome: 'blocked', authStatus: 'Ataa supplier portal proc.health.sa — login required',
+        notes: 'No public tender list; competitions are only on the Ataa supplier portal. A Wareed supplier account is needed.' },
+      moh: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', authStatus: 'Public',
+        notes: 'MOH tenders are published on Etimad. Announcements / news read for PPP projects (dialysis PPP, SABIC hospital award).' },
+      ncp: { status: 'partial', connector: 'html', domainVerified: true, outcome: 'partial', authStatus: 'Investors portal investors.ncp.gov.sa — login required',
+        notes: 'Public news read (page 1). Project RFQs / documents are on the investors portal (login).' },
+      investsaudi: { status: 'partial', connector: 'html', domainVerified: true, outcome: 'partial', authStatus: 'Public (listing loads by script)',
+        notes: 'Healthcare opportunities filter: 1 opportunity listed (Integrated Private Hospital, Arar).' },
+      furas: { status: 'partial', connector: 'html', domainVerified: true, outcome: 'partial', authStatus: 'Listing loads by script; login for applications',
+        notes: 'No health-related opportunities found on the public pages.' },
+      modon: { status: 'manual', connector: 'manual', outcome: 'full', notes: 'No health-related opportunities found.' },
+      pif: { status: 'manual', connector: 'manual', outcome: 'full', notes: 'No open healthcare partnership opportunity found.' },
+      tendersalerts: { status: 'unavailable', connector: 'html', outcome: 'blocked', authStatus: 'Site did not respond',
+        notes: 'tendersalerts.com did not resolve / connection reset — confirm the correct address.' },
+    },
   };
 })(window.GTI);
 
@@ -1913,7 +1998,7 @@ window.GTI = window.GTI || {};
       `${T2('Source coverage', 'تغطية المصادر')}: ${m.srcOp}/${m.srcTotal} ${T2('operational', 'تعمل')}; ${m.srcTotal - m.srcChecked} ${T2('never monitored — absence of records there is not absence of opportunities.', 'لم تتم مراقبتها — غياب السجلات لا يعني غياب الفرص.')}`,
     ].filter(Boolean);
     el.innerHTML = head(t('m_command'), `${T2('As of', 'حتى')} ${U.dt(new Date().toISOString())} · Asia/Riyadh · ${T2('every figure is calculated from stored records and drills down', 'كل رقم محسوب من السجلات المخزنة ويمكن التعمق فيه')}`, newBtns()) +
-      (S().env === 'prod' && S().db.meta.publishedAt ? `<div class="infobox small">${T2('Shared Etimad snapshot captured', 'لقطة اعتماد المشتركة ملتقطة في')} <b>${U.dt(S().db.meta.publishedAt)}</b> — ${G.PUBLISHED ? G.PUBLISHED.records.length : 0} ${T2('real tenders, each linked to its official page. Your own edits stay in this browser.', 'منافسة حقيقية، لكل منها رابط صفحتها الرسمية. تعديلاتك تبقى في هذا المتصفح.')} <a href="#/register">${T2('Open register', 'فتح السجل')} →</a></div>` : '') + `
+      (S().env === 'prod' && S().db.meta.publishedAt ? `<div class="infobox small">${T2('Shared snapshot from official sources, captured', 'اللقطة المشتركة من المصادر الرسمية، ملتقطة في')} <b>${U.dt(S().db.meta.publishedAt)}</b> — ${G.PUBLISHED ? G.PUBLISHED.records.length : 0} ${T2('real opportunities (tenders, plans, PPP, investment, awards), each linked to its official page. Your own edits stay in this browser.', 'فرصة حقيقية (منافسات، خطط، شراكات، استثمار، ترسيات)، لكل منها رابط صفحتها الرسمية. تعديلاتك تبقى في هذا المتصفح.')} <a href="#/register">${T2('Open register', 'فتح السجل')} →</a> · <a href="#/sources">${T2('Source status', 'حالة المصادر')} →</a></div>` : '') + `
       <div class="kpis">
         ${kpi(t('k_active'), m.active, r + 'preset=active')}${kpi(t('k_new_today'), m.newToday, r + 'preset=today_new')}${kpi(t('k_updates_today'), m.updatesToday, r + 'preset=updated')}
         ${kpi(t('k_core'), m.core, r + 'preset=active&fit=P1')}${kpi(t('k_need_verif'), m.needVerif, r + 'preset=pending_verif', m.needVerif ? 'warn' : '')}
