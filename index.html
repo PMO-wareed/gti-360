@@ -481,8 +481,10 @@ GTI.LEXICON = {
   digital: { caps: ['A38', 'A39', 'C11'], entity: 'WG', type: 'digital',
     terms: ['information system', 'lis ', 'software', 'digital', 'nphies', 'نظام معلومات', 'أنظمة معلومات', 'برنامج إلكتروني', 'التحول الرقمي', 'منصة رقمية'] },
 };
-GTI.SUPPLY_TERMS = ['supply of', 'supply and', 'supplying', 'procurement of equipment', 'purchase of devices', 'consumables', 'reagents', 'kits', 'devices', 'توريد', 'تأمين أجهزة', 'شراء أجهزة', 'مستلزمات', 'كواشف', 'محاليل', 'أجهزة طبية', 'مستهلكات'];
-GTI.MAINT_TERMS = ['maintenance', 'صيانة'];
+GTI.SUPPLY_TERMS = ['supply of', 'supply and', 'supplying', 'procurement of equipment', 'purchase of devices', 'consumables', 'reagents', 'kits', 'devices', 'توريد', 'تأمين أجهزة', 'شراء أجهزة', 'مستلزمات', 'كواشف', 'محاليل', 'أجهزة طبية', 'مستهلكات', 'spare part', 'قطع غيار'];
+GTI.MAINT_TERMS = ['maintenance', 'calibration', 'repair', 'صيانة', 'معايرة', 'إصلاح', 'اصلاح'];
+// Labs that are not medical laboratories (environmental, forensic, materials) — not a Wareed laboratory service.
+GTI.NON_MEDICAL_LAB_TERMS = ['environmental', 'forensic', 'soil', 'concrete', 'materials testing', 'صحة البيئة', 'البيئية', 'الأدلة الجنائية', 'الأسلحة', 'التربة', 'الخرسانة', 'المواد الإنشائية'];
 // Building / facility works: when present, a lab or hospital named in the title is the LOCATION, not the service bought.
 GTI.FACILITY_TERMS = ['building works', 'pipeline', 'pipes', 'valves', 'medical gas', 'hvac', 'elevator', 'الأنابيب', 'الصمامات', 'الغازات الطبية', 'شهادة السلامة', 'التكييف', 'المصاعد', 'أعمال التعديلات', 'ترميم', 'مقاولات'];
 GTI.HEALTH_CONTEXT = ['medical', 'health', 'hospital', 'clinic', 'patient', 'laborator', 'diagnostic', 'طبي', 'طبيه', 'صحي', 'صحيه', 'مستشفي', 'مستشفيات', 'مستوصف', 'مرضي', 'المرضى', 'مختبر', 'عياده'];
@@ -585,6 +587,11 @@ window.GTI = window.GTI || {};
     if ((supply.length || maint.length) && serviceGroups.length && !hasMarker) serviceGroups = [];
     // Building / facility works in a lab or hospital: the lab is the location, not the service.
     if (facility.length && serviceGroups.length) { serviceGroups = []; }
+    // Environmental, forensic or materials labs are not medical laboratories.
+    const nonMedLab = (G.NON_MEDICAL_LAB_TERMS || []).filter(has);
+    if (nonMedLab.length && hits.lab && !hits.genetics && !hits.screening && !hits.collection) {
+      delete hits.lab; serviceGroups = serviceGroups.filter(g => g !== 'lab');
+    }
     const capIndex = {}; (capabilities || G.CAPABILITIES).forEach(c => (capIndex[c.id] = c));
     const caps = [...new Set(Object.keys(hits).flatMap(g => G.LEXICON[g].caps))].map(id => capIndex[id]).filter(Boolean);
     const notes = [];
@@ -595,12 +602,15 @@ window.GTI = window.GTI || {};
     entity = isLab && isHome ? 'JOINT' : isLab ? 'WML' : isHome ? 'WHH' : (hits.investment || hits.operations || hits.health_procurement || hits.digital) ? 'WG' : null;
 
     const healthContext = Object.keys(hits).length > 0 || G.HEALTH_CONTEXT.some(has);
+    // Wareed policy (confirmed by PMO, 2026-12-09): Wareed has no supply activity and does not do maintenance or
+    // facility works, so these tenders are EXCLUDED (outside scope) and hidden from the working views.
     if (supply.length && !serviceGroups.length) {
       type = /consumab|reagent|kit|مستلزمات|كواشف|محاليل|مستهلكات/.test(supply.join(' ')) ? 'consum_supply' : 'equip_supply';
-      fit = healthContext ? 'P4' : 'P5';
-      notes.push('Supply-only wording detected — not treated as a service-delivery contract.');
+      fit = 'EXCLUDED';
+      notes.push('Supply tender — Wareed has no supply activity (excluded).');
     } else if (maint.length && !serviceGroups.length) {
-      if (healthContext) { type = 'maintenance'; fit = 'P4'; } else notes.push('Maintenance without a healthcare context.');
+      type = healthContext ? 'maintenance' : 'other'; fit = 'EXCLUDED';
+      notes.push(facility.length ? 'Facility / building works — outside Wareed scope (excluded).' : 'Maintenance / calibration — outside Wareed scope (excluded).');
     } else if (serviceGroups.length) {
       const order = ['genetics', 'lab', 'collection', 'screening', 'homecare', 'health_procurement', 'operations', 'staffing', 'research'];
       const top = order.find(g => hits[g]);
@@ -977,11 +987,22 @@ window.GTI = window.GTI || {};
       const x = S.ingestRow(r, { label: P.label, source: 'published', verified, inferred: P.inferred });
       if (x.result === 'created') res.created++; else if (x.result === 'merged') { res.merged++; res.conflicts += x.conflicts; } else res.rejected++;
     });
+    // Records an earlier snapshot shipped and this one withdraws (e.g. judged unsuitable). Untouched ones are removed
+    // (a deleted-version copy is kept); ones a user already worked on are kept but marked Excluded, never silently lost.
+    res.withdrawn = 0;
+    (P.withdrawn || []).forEach(w => {
+      S.db.opportunities.filter(o => o.referenceNumber === w.ref && (o.sourceRecords || []).some(s => /snapshot/i.test(s.label || ''))).forEach(o => {
+        const worked = o.bidDecision || (o.comments || []).length || !['discovery', 'verification', 'screening'].includes(o.stage);
+        if (worked) S.upsertOpp(Object.assign({}, o, { fit: 'EXCLUDED', withdrawnReason: w.reason }), { auditNote: 'withdrawn by shared snapshot (kept: user activity): ' + w.reason, source: 'published', silent: true });
+        else { S.deleteOpp(o.id); S.db.notifications = S.db.notifications.filter(n => n.oppId !== o.id); S.save('notifications'); }
+        res.withdrawn++;
+      });
+    });
     S.db.meta.publishedVersion = P.version; S.db.meta.publishedAt = P.capturedAt; S.save('meta');
     S.db.syncRuns.unshift({ id: S.uid('R'), sourceId: 'etimad', at: S.nowIso(), outcome: res.rejected ? 'partial' : 'success', retrieved: P.records.length, added: res.created, modified: res.merged,
       by: 'GTI 360 shared snapshot', note: P.label });
     S.save('syncRuns');
-    S.audit('published_sync', null, `${P.label}: ${res.created} created, ${res.merged} merged, ${res.conflicts} conflicts, ${res.rejected} rejected`);
+    S.audit('published_sync', null, `${P.label}: ${res.created} created, ${res.merged} merged, ${res.conflicts} conflicts, ${res.rejected} rejected, ${res.withdrawn} withdrawn`);
     return res;
   };
 
@@ -1065,36 +1086,35 @@ window.GTI = window.GTI || {};
 <script>
 /* js/published.js */
 /* WAREED | GTI 360 — shared snapshot of REAL public tenders.
-   Every value below was read on the capture date from the official Etimad visitor pages linked in officialUrl.
-   Loaded into the PRODUCTION environment only; each browser imports a snapshot version once, and later
-   snapshots merge into existing records (conflicts are flagged, never overwritten).
-   To refresh: replace RECORDS, bump version and capturedAt, then run build-single.ps1. */
+   Every value below was read on the capture date from the official Etimad visitor page linked in officialUrl.
+   Loaded into the PRODUCTION environment only; each browser applies a snapshot version once. Later snapshots merge
+   into existing records (conflicts are flagged, never overwritten) and can withdraw earlier records.
+   Selection policy (PMO, 2026-12-09): service tenders only — no supply, spare parts, maintenance or facility works.
+   To refresh: replace records / withdrawn, bump version and capturedAt, then run build-single.ps1. */
 'use strict';
 (function (G) {
   const ET = 'https://tenders.etimad.sa/Tender/DetailsForVisitor?STenderId=';
-  const KFHJ = { issuingEntity: 'مستشفى الملك فهد بجدة', titleOriginal: 'مجموعة تحاليل خارجية', procurementType: 'DIRECT', region: 'MAK', city: 'جدة',
-    publicationDate: '2026-11-30', deadlineDate: '2026-12-14', deadlineTime: '10:00', docFee: 200 };
   G.PUBLISHED = {
-    version: '2026-12-09.1',
-    capturedAt: '2026-12-09T12:30:00Z',
-    label: 'Etimad visitor pages — snapshot 2026-12-09',
-    // fields not printed on the source page but inferred by us (e.g. region from the entity's city) are listed here, so their evidence is marked as inferred
-    inferred: ['region', 'city'],
+    version: '2026-12-09.2',
+    capturedAt: '2026-12-09T12:50:00Z',
+    label: 'Etimad visitor pages — snapshot 2026-12-09 (services only)',
+    inferred: [],
     records: [
-      Object.assign({}, KFHJ, { referenceNumber: '261139011334', tenderNumber: 'ORN0000019849', contractDuration: '90 يوم', officialUrl: ET + 'EgwqWQcPMtfrmT4fF*@@**9jtA==' }),
-      Object.assign({}, KFHJ, { referenceNumber: '261139011354', officialUrl: ET + 'moBX4MsFDuVxpj1Sm49CPw==' }),
-      Object.assign({}, KFHJ, { referenceNumber: '261139011358', officialUrl: ET + 'JwEGPaoUCAaNeK*@@**c*@@**1c2ZQ==' }),
-      Object.assign({}, KFHJ, { referenceNumber: '261139011361', officialUrl: ET + 'JKmCI1rjjdgV8eAJ4A5o1A==' }),
-      { titleOriginal: 'تشغيل وصيانة مختبرات صحة البيئة بأمانة الأحساء', issuingEntity: 'أمانة محافظة الأحساء', referenceNumber: '260939008055', tenderNumber: '18-1448',
-        procurementType: 'PUBLIC', region: 'EAS', city: 'الأحساء', publicationDate: '2026-12-07', deadlineDate: '2027-01-07', deadlineTime: '09:59', docFee: 1000,
-        contractDuration: '60 شهر', guarantees: 'ضمان ابتدائي مطلوب؛ الضمان النهائي 5%', officialUrl: ET + 'LgpplIq4dmvbl3eTIUqD5A==' },
-      { titleOriginal: 'KR1782 توريد مستلزمات وأجهزة تشغيلية لأعمال الترشيح بالمختبرات لمركز الملك عبدالله العالمي للأبحاث الطبية بالرياض',
-        issuingEntity: 'جامعة الملك سعود بن عبدالعزيز للعلوم الصحية', referenceNumber: '261239000618', tenderNumber: 'KAIMRC-R/KR1782-LO-2026', procurementType: 'DIRECT',
-        region: 'RIY', city: 'الرياض', publicationDate: '2026-12-08', deadlineDate: '2026-12-20', deadlineTime: '09:59', docFee: 200, contractDuration: '90 يوم',
-        officialUrl: ET + 'GE2QiP6lu5onfhp8MSKesw==' },
-      { titleOriginal: 'فحص جميع الأنابيب والصمامات للغازات الطبية وإصدار شهادة السلامة في مبنى المختبر المركزي بمدينة الملك عبدالعزيز الطبية بالرياض بالشؤون الصحية بوزارة الحرس الوطني',
-        issuingEntity: 'الشؤون الصحية بوزارة الحرس الوطني', referenceNumber: '261239001382', tenderNumber: '2281169', procurementType: 'DIRECT', region: 'RIY', city: 'الرياض',
-        publicationDate: '2026-12-06', deadlineDate: '2026-12-13', deadlineTime: '09:59', docFee: 200, contractDuration: '120 يوم', officialUrl: ET + '2Kmbuh7Q3qFhlz9cfT9mUw==' },
+      { titleOriginal: 'تقديم خدمات الكشف الطبي الخاص بالتوظيف', issuingEntity: 'هيئة التأمين', referenceNumber: '261239001885', tenderNumber: '2026-478',
+        procurementType: 'PUBLIC', region: 'MULTI', city: 'الرياض، جدة، الدمام', publicationDate: '2026-12-09', deadlineDate: '2026-12-27', deadlineTime: '10:00',
+        docFee: 1000, contractDuration: '12 شهر', guarantees: 'ضمان ابتدائي مطلوب؛ الضمان النهائي 5%',
+        scope: 'تقديم الكشف الطبي المهني الخاص بالمرشحين الجدد، ويشمل فحوصات منها صورة الدم الكاملة (CBC). مكان التنفيذ: الرياض، جدة، الدمام.',
+        officialUrl: ET + 'aXJvi7MLQEu+9xDcuAA7Dw==' },
+    ],
+    // Shipped in snapshot 2026-12-09.1 and judged unsuitable by PMO (supply / maintenance / non-medical lab).
+    withdrawn: [
+      { ref: '261139011334', reason: 'Scope includes supply of consumables — Wareed has no supply activity' },
+      { ref: '261139011354', reason: 'Scope includes supply of consumables — Wareed has no supply activity' },
+      { ref: '261139011358', reason: 'Scope includes supply of consumables — Wareed has no supply activity' },
+      { ref: '261139011361', reason: 'Scope includes supply of consumables — Wareed has no supply activity' },
+      { ref: '260939008055', reason: 'Environmental-health labs (municipal), not medical laboratory services' },
+      { ref: '261239000618', reason: 'Supply tender' },
+      { ref: '261239001382', reason: 'Facility maintenance / inspection works' },
     ],
   };
 })(window.GTI);
@@ -1317,6 +1337,8 @@ window.GTI = window.GTI || {};
   V.applyFilters = function (rows, f) {
     const q = E.norm(f.q);
     return rows.filter(r => {
+      // Outside-scope records (supply, maintenance, facility works) are never listed unless the "Excluded" fit filter is chosen.
+      if (r.fit === 'EXCLUDED' && f.fit !== 'EXCLUDED') return false;
       if (f.preset && V.PRESETS[f.preset] && !V.PRESETS[f.preset][1](r)) return false;
       if (f.kind && r.kind !== f.kind) return false;
       if (f.entity && !(r.entity === f.entity || (r.entity === 'JOINT' && ['WML', 'WHH'].includes(f.entity)))) return false;
