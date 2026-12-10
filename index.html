@@ -484,6 +484,9 @@ GTI.LEXICON = {
 GTI.SUPPLY_TERMS = ['supply of', 'supply and', 'supplying', 'procurement of equipment', 'purchase of devices', 'consumables', 'reagents', 'kits', 'devices', 'توريد', 'تأمين أجهزة', 'شراء أجهزة', 'مستلزمات', 'كواشف', 'محاليل', 'أجهزة طبية', 'مستهلكات', 'spare part', 'قطع غيار'];
 GTI.MAINT_TERMS = ['maintenance', 'calibration', 'repair', 'صيانة', 'معايرة', 'إصلاح', 'اصلاح'];
 // Labs that are not medical laboratories (environmental, forensic, materials) — not a Wareed laboratory service.
+// Analyser + reagent deals bid by manufacturers (PMO 2026-12-10: not a Wareed opportunity, even as partner).
+GTI.REAGENT_DEAL_TERMS = ['reagent deal', 'reagent rental', 'reagent agreement', 'per reportable result', 'cost per test', 'per confirmed result', 'gpprr',
+  'محاليل مقابل أجهزة', 'محاليل مقابل اجهزة', 'لكل نتيجة مؤكدة', 'أجهزة مع محاليل', 'اجهزة مع محاليل', 'تأجير أجهزة المختبر'];
 GTI.NON_MEDICAL_LAB_TERMS = ['environmental', 'forensic', 'soil', 'concrete', 'materials testing', 'صحة البيئة', 'البيئية', 'الأدلة الجنائية', 'الأسلحة', 'التربة', 'الخرسانة', 'المواد الإنشائية'];
 // Building / facility works: when present, a lab or hospital named in the title is the LOCATION, not the service bought.
 GTI.FACILITY_TERMS = ['building works', 'pipeline', 'pipes', 'valves', 'medical gas', 'hvac', 'elevator', 'الأنابيب', 'الصمامات', 'الغازات الطبية', 'شهادة السلامة', 'التكييف', 'المصاعد', 'أعمال التعديلات', 'ترميم', 'مقاولات'];
@@ -611,6 +614,11 @@ window.GTI = window.GTI || {};
     } else if (maint.length && !serviceGroups.length) {
       type = healthContext ? 'maintenance' : 'other'; fit = 'EXCLUDED';
       notes.push(facility.length ? 'Facility / building works — outside Wareed scope (excluded).' : 'Maintenance / calibration — outside Wareed scope (excluded).');
+    } else if ((G.REAGENT_DEAL_TERMS || []).some(has)) {
+      // Policy (PMO, 2026-12-10): analyser + reagent deals (reagent rental, pay-per-result such as GPPRR) are bid by the
+      // large manufacturers that supply Wareed itself — not an opportunity for Wareed, even as a partner.
+      type = 'consum_supply'; fit = 'EXCLUDED';
+      notes.push('Analyser / reagent deal for manufacturers (reagent rental or pay-per-result) — not a Wareed opportunity (excluded).');
     } else if (serviceGroups.length && supply.length && ['lab', 'collection', 'genetics', 'screening', 'homecare'].some(g => serviceGroups.includes(g)) &&
                Math.min(...supply.map(t => text.indexOf(E.norm(t))).filter(i => i >= 0)) <
                Math.min(...G.SERVICE_MARKERS.map(t => markerText.indexOf(E.norm(t))).filter(i => i >= 0).concat([Infinity]))) {
@@ -999,7 +1007,7 @@ window.GTI = window.GTI || {};
     const P = G.PUBLISHED;
     if (S.env !== 'prod' || !P || !Array.isArray(P.records) || S.db.meta.publishedVersion === P.version) return null;
     const res = { created: 0, merged: 0, conflicts: 0, rejected: 0 };
-    const verified = { by: 'GTI 360 shared snapshot', at: P.capturedAt, note: 'Values read from the official Etimad visitor page on ' + P.capturedAt.slice(0, 10) };
+    const verified = { by: 'GTI 360 shared snapshot', at: P.capturedAt, note: 'Values read from the official source page on ' + P.capturedAt.slice(0, 10) };
     P.records.forEach(r => {
       const x = S.ingestRow(r, { label: P.label, source: 'published', verified, inferred: P.inferred });
       if (x.result === 'created') res.created++; else if (x.result === 'merged') { res.merged++; res.conflicts += x.conflicts; } else res.rejected++;
@@ -1008,8 +1016,10 @@ window.GTI = window.GTI || {};
     // (a deleted-version copy is kept); ones a user already worked on are kept but marked Excluded, never silently lost.
     res.withdrawn = 0;
     (P.withdrawn || []).forEach(w => {
-      S.db.opportunities.filter(o => o.referenceNumber === w.ref && (o.sourceRecords || []).some(s => /snapshot/i.test(s.label || ''))).forEach(o => {
-        const worked = o.bidDecision || (o.comments || []).length || !['discovery', 'verification', 'screening'].includes(o.stage);
+      // Match by reference number, or by exact title for records that have none (plans, PPP, investment pages).
+      const hit = o => w.ref ? o.referenceNumber === w.ref : (w.title && E.norm(o.titleOriginal) === E.norm(w.title));
+      S.db.opportunities.filter(o => hit(o) && (o.sourceRecords || []).some(s => /snapshot/i.test(s.label || ''))).forEach(o => {
+        const worked = o.bidDecision || (o.comments || []).length || !['discovery', 'verification', 'screening', 'monitoring'].includes(o.stage);
         if (worked) S.upsertOpp(Object.assign({}, o, { fit: 'EXCLUDED', withdrawnReason: w.reason }), { auditNote: 'withdrawn by shared snapshot (kept: user activity): ' + w.reason, source: 'published', silent: true });
         else { S.deleteOpp(o.id); S.db.notifications = S.db.notifications.filter(n => n.oppId !== o.id); S.save('notifications'); }
         res.withdrawn++;
@@ -1115,7 +1125,8 @@ window.GTI = window.GTI || {};
    into existing records (conflicts are flagged, never overwritten) and can withdraw earlier records.
    Selection policy (PMO, 2026-12-09): services only — no supply, spare parts, maintenance or facility works —
    EXCEPT large supply-led tenders that include lab / home-care services (partnership, P3), and strategic PPP /
-   investment opportunities. `analyst` = analyst judgement that overrides the rule-based classifier (labelled in the record).
+   investment opportunities. Analyser + reagent deals (reagent rental, pay-per-result e.g. NUPCO GPPRR) are EXCLUDED:
+   they are bid by the manufacturers that supply Wareed itself (PMO, 2026-12-10). `analyst` = analyst judgement that overrides the rule-based classifier (labelled in the record).
    To refresh: replace records / withdrawn / sources, bump version and capturedAt, then run build-single.ps1. */
 'use strict';
 (function (G) {
@@ -1123,8 +1134,8 @@ window.GTI = window.GTI || {};
   const NUPCO_PLAN = 'https://www.nupco.com/%d8%a7%d9%84%d9%85%d9%86%d8%a7%d9%81%d8%b3%d8%a7%d8%aa/tenders-plan/';
   const NUPCO = 'الشركة الوطنية للشراء الموحد (نوبكو)';
   G.PUBLISHED = {
-    version: '2026-12-10.1',
-    capturedAt: '2026-12-10T09:30:00Z',
+    version: '2026-12-10.2',
+    capturedAt: '2026-12-10T10:30:00Z',
     label: 'GTI 360 snapshot 2026-12-10 — Etimad, NUPCO, NCP, MOH, Invest Saudi',
     inferred: [],
     records: [
@@ -1134,20 +1145,6 @@ window.GTI = window.GTI || {};
         docFee: 1000, contractDuration: '12 شهر', guarantees: 'ضمان ابتدائي مطلوب؛ الضمان النهائي 5%',
         scope: 'تقديم الكشف الطبي المهني الخاص بالمرشحين الجدد، ويشمل فحوصات منها صورة الدم الكاملة (CBC). مكان التنفيذ: الرياض، جدة، الدمام.',
         officialUrl: ET + 'aXJvi7MLQEu+9xDcuAA7Dw==' },
-
-      /* ---- NUPCO tender plan: supply-led lab tenders → complementary lab-services partnership ---- */
-      { kind: 'plan', officialPlatform: 'nupco', issuingEntity: NUPCO, beneficiaryEntity: 'مستشفيات التجمعات الصحية الحكومية التابعة لوزارة الصحة', region: 'MULTI',
-        titleOriginal: 'منافسة خدمات تأمين وتوريد أجهزة مع محاليل ومستهلكات المختبرات العامة لمستشفيات التجمعات الصحية الحكومية التابعة لوزارة الصحة بنظام القيمة الثابتة لكل نتيجة مؤكدة GPPRR (المرحلة الثانية)',
-        expectedSubmission: '2026-12-01', expectedAward: '2027-04-01',
-        scope: 'خطة منافسات نوبكو — شهر أكتوبر (ربيع الثاني - جمادى الأول) 1448هـ، بند 24: أجهزة مع محاليل ومستهلكات للمختبرات العامة في مستشفيات التجمعات الصحية، بالدفع مقابل كل نتيجة مؤكدة. التاريخ المتوقع لفتح العروض 01/12/2026 ولإعلان النتائج 01/04/2027. لم تظهر في قائمة المنافسات المطروحة بتاريخ 09/12/2026.',
-        officialUrl: NUPCO_PLAN,
-        analyst: { oppType: 'partnership', fit: 'P3', entity: 'PARTNER', note: 'Supply-led national lab tender (reagent/analyser vendors bid). Wareed has no supply activity — opportunity is to partner with a bidding vendor for lab operation, overflow / reference testing and sample logistics.' } },
-      { kind: 'plan', officialPlatform: 'nupco', issuingEntity: NUPCO, region: 'MULTI',
-        titleOriginal: 'الاتفاقية الاطارية المفتوحة لتأمين وتوريد محاليل ومستهلكات خاصة بالتدفق الخلوي والتطابق النسيجي والجينات مع الأجهزة بنظام اتفاقية محاليل مقابل أجهزة (Reagent deal)',
-        procurementType: 'OTHER', expectedSubmission: '2026-12-01', expectedAward: '2027-04-01',
-        scope: 'خطة منافسات نوبكو — شهر أكتوبر 1448هـ، بند 23: اتفاقية إطارية لمحاليل التدفق الخلوي والتطابق النسيجي والجينات مع الأجهزة (محاليل مقابل أجهزة). التاريخ المتوقع لفتح العروض 01/12/2026 ولإعلان النتائج 01/04/2027.',
-        officialUrl: NUPCO_PLAN,
-        analyst: { oppType: 'partnership', fit: 'P3', entity: 'PARTNER', note: 'Supply framework in Wareed specialties (flow cytometry, HLA, genetics). Partner with a bidding vendor for specialised / send-out testing.' } },
 
       /* ---- NCP / MOH PPP projects (Wareed not among qualified bidders → partner / subcontract) ---- */
       { officialPlatform: 'moh', titleOriginal: 'National Chronic Kidney Disease and Dialysis Care Services Project (PPP)', issuingEntity: 'وزارة الصحة ووزارة الدفاع والمركز الوطني للتخصيص',
@@ -1184,13 +1181,18 @@ window.GTI = window.GTI || {};
       { ref: '260939008055', reason: 'Environmental-health labs (municipal), not medical laboratory services' },
       { ref: '261239000618', reason: 'Supply tender' },
       { ref: '261239001382', reason: 'Facility maintenance / inspection works' },
+      // Shipped in 2026-12-09.3 – 2026-12-10.1; PMO 2026-12-10: analyser + reagent deals are for the manufacturers that supply Wareed itself.
+      { title: 'منافسة خدمات تأمين وتوريد أجهزة مع محاليل ومستهلكات المختبرات العامة لمستشفيات التجمعات الصحية الحكومية التابعة لوزارة الصحة بنظام القيمة الثابتة لكل نتيجة مؤكدة GPPRR (المرحلة الثانية)',
+        reason: 'NUPCO GPPRR pay-per-result analyser/reagent deal — for manufacturers, not a Wareed opportunity' },
+      { title: 'الاتفاقية الاطارية المفتوحة لتأمين وتوريد محاليل ومستهلكات خاصة بالتدفق الخلوي والتطابق النسيجي والجينات مع الأجهزة بنظام اتفاقية محاليل مقابل أجهزة (Reagent deal)',
+        reason: 'NUPCO reagent-for-analyser framework — for manufacturers, not a Wareed opportunity' },
     ],
     // What was actually checked in this cycle, per source (shown on the Sources page).
     sources: {
       etimad: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', reviewed: 70, authStatus: 'Public visitor pages — no login',
         notes: 'Healthcare activity (TenderActivityId=11) + keyword searches. Almost all healthcare tenders are supply / spare parts (excluded).' },
       nupco: { status: 'partial', connector: 'html', domainVerified: true, outcome: 'partial', reviewed: 25, authStatus: 'Lists public; bidding via iNUPCO / SADA (supplier login)',
-        notes: 'Open list: 24 direct purchases (all supply) + 1 new framework NPT0040/26 medical-equipment rental (excluded). GPPRR phase 2 / Reagent deal not yet published; tracked as plan items.' },
+        notes: 'Open list: 24 direct purchases (all supply) + 1 new framework NPT0040/26 medical-equipment rental (excluded). Tender plan: lab items are analyser + reagent deals for manufacturers (excluded by PMO policy).' },
       healthholding: { status: 'auth_required', connector: 'portal', domainVerified: true, outcome: 'blocked', authStatus: 'Ataa supplier portal proc.health.sa — login required',
         notes: 'No public tender list; competitions are only on the Ataa supplier portal. A Wareed supplier account is needed.' },
       moh: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', authStatus: 'Public',
