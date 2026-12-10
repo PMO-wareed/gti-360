@@ -466,7 +466,7 @@ GTI.LEXICON = {
   homecare: { caps: ['B01', 'B02', 'B03', 'B04', 'B05', 'B06', 'B07', 'B08', 'B09', 'B10', 'B11', 'B12', 'B13', 'B14', 'B15', 'B16', 'B17', 'B18', 'B19', 'B20', 'B21', 'B22', 'B23', 'B24'], entity: 'WHH', type: 'home_service',
     terms: ['home health', 'home care', 'homecare', 'home nursing', 'home visit', 'hospital at home', 'elderly care', 'long-term care', 'long term care', 'extended care', 'post-acute',
       'post discharge', 'transitional care', 'palliative', 'rehabilitation', 'physiotherapy', 'wound care', 'remote patient monitoring', 'telehealth', 'disability care',
-      'الرعاية المنزلية', 'الرعاية الصحية المنزلية', 'التمريض المنزلي', 'الزيارات المنزلية', 'الرعاية المديدة', 'الرعاية طويلة الأمد', 'الرعاية الممتدة', 'رعاية المسنين', 'كبار السن',
+      'الرعاية المنزلية', 'الرعاية الصحية المنزلية', 'الرعاية الاجتماعية المنزلية', 'رعاية ذوي الإعاقة', 'رعاية الأشخاص ذوي الإعاقة', 'التمريض المنزلي', 'الزيارات المنزلية', 'الرعاية المديدة', 'الرعاية طويلة الأمد', 'الرعاية الممتدة', 'رعاية المسنين', 'كبار السن',
       'الرعاية التلطيفية', 'العلاج الطبيعي', 'التأهيل', 'المستشفى في المنزل', 'المراقبة عن بعد', 'الطب الاتصالي', 'الرعاية عن بعد', 'ذوي الإعاقة', 'رعاية الجروح'] },
   operations: { caps: ['A05', 'A06', 'B26', 'B27', 'C03', 'C08'], entity: 'WG', type: 'med_ops',
     terms: ['operation and maintenance of', 'operation and management', 'operating and managing', 'outsourcing', 'managed service', 'تشغيل وإدارة', 'إدارة وتشغيل', 'إسناد', 'التشغيل الطبي', 'تشغيل المركز', 'تشغيل المستشفى'] },
@@ -987,6 +987,7 @@ window.GTI = window.GTI || {};
     const dup = E.findDuplicate(rec, S.db.opportunities);
     if (dup && dup.certainty === 'exact') {
       const m = E.merge(dup.match, rec, label, now);
+      if (r.wareedBid && !dup.match.bidDecision) S.applyPastBid(m.merged, r.wareedBid, label);
       S.upsertOpp(m.merged, { auditNote: 'merge: ' + label, source: opts.source || 'import' });
       return Object.assign(out, { result: 'merged', conflicts: m.conflicts.length });
     }
@@ -998,8 +999,22 @@ window.GTI = window.GTI || {};
       ['oppType', 'entity', 'fit'].forEach(k => { if (r.analyst[k]) { rec[k] = r.analyst[k]; rec.evidence[k] = { origin: 'user', note: 'Analyst judgement: ' + (r.analyst.note || ''), at: now, by: opts.label }; } });
       if (r.analyst.note) rec.analystNote = r.analyst.note;
     }
+    if (r.wareedBid) S.applyPastBid(rec, r.wareedBid, label);
     S.upsertOpp(rec, { source: opts.source || 'import', auditNote: (opts.source || 'import') + ': ' + label });
     return Object.assign(out, { result: 'created' });
+  };
+
+  /* A bid Wareed already made (recorded retroactively from PMO records): sets the bid decision and pipeline stage so the
+     Bid / No-Bid Center, Active Bids, win-rate and reports reflect real history. Applied only when no decision exists yet. */
+  S.PAST_BID_STAGES = ['submitted', 'evaluation', 'won', 'lost', 'no_bid', 'contract_review', 'mobilization'];
+  S.applyPastBid = function (rec, b, label) {
+    const decision = G.E.bidDecision[b.decision] ? b.decision : 'bid';
+    rec.bidDecision = { decision, rationale: b.rationale || '', by: b.by || 'PMO Office', role: 'pmo', at: b.at || rec.deadlineDate || S.nowIso(), retroactive: true, source: label };
+    if (S.PAST_BID_STAGES.includes(b.stage)) rec.stage = b.stage;
+    if (b.submittedAt) rec.submittedAt = b.submittedAt;
+    if (b.note) rec.pastBidNote = b.note;
+    rec.evidence = rec.evidence || {};
+    rec.evidence.bidDecision = { origin: 'user', note: 'Retroactive record of a past Wareed bid (PMO): ' + (b.note || ''), at: S.nowIso(), by: label };
   };
 
   /* Bring the shared published snapshot (js/published.js) into PRODUCTION, once per snapshot version. */
@@ -1134,8 +1149,8 @@ window.GTI = window.GTI || {};
   const NUPCO_PLAN = 'https://www.nupco.com/%d8%a7%d9%84%d9%85%d9%86%d8%a7%d9%81%d8%b3%d8%a7%d8%aa/tenders-plan/';
   const NUPCO = 'الشركة الوطنية للشراء الموحد (نوبكو)';
   G.PUBLISHED = {
-    version: '2026-12-10.2',
-    capturedAt: '2026-12-10T10:30:00Z',
+    version: '2026-12-10.3',
+    capturedAt: '2026-12-10T12:30:00Z',
     label: 'GTI 360 snapshot 2026-12-10 — Etimad, NUPCO, NCP, MOH, Invest Saudi',
     inferred: [],
     records: [
@@ -1145,6 +1160,17 @@ window.GTI = window.GTI || {};
         docFee: 1000, contractDuration: '12 شهر', guarantees: 'ضمان ابتدائي مطلوب؛ الضمان النهائي 5%',
         scope: 'تقديم الكشف الطبي المهني الخاص بالمرشحين الجدد، ويشمل فحوصات منها صورة الدم الكاملة (CBC). مكان التنفيذ: الرياض، جدة، الدمام.',
         officialUrl: ET + 'aXJvi7MLQEu+9xDcuAA7Dw==' },
+
+      /* ---- Past Wareed bids (retroactive, from PMO records) — tender values read from the Etimad visitor page ---- */
+      { officialPlatform: 'etimad', titleOriginal: 'خدمات الرعاية الاجتماعية المنزلية للأشخاص ذوي الإعاقة من مستفيدي وزارة الموارد البشرية والتنمية الاجتماعية في مناطق المملكة',
+        issuingEntity: 'وزارة الموارد البشرية والتنمية الاجتماعية', referenceNumber: '260739007518', tenderNumber: '123758', procurementType: 'PUBLIC', region: 'MULTI',
+        city: 'جميع المناطق الثلاث عشرة', publicationDate: '2026-08-23', deadlineDate: '2026-10-22', deadlineTime: '09:59', docFee: 900, contractDuration: '2 سنة',
+        guarantees: 'ضمان ابتدائي مطلوب؛ الضمان النهائي 5%',
+        scope: 'خدمات الرعاية الاجتماعية المنزلية للأشخاص ذوي الإعاقة من مستفيدي الوزارة في مناطق المملكة. النشاط: الخدمات الاجتماعية؛ لا تشمل بنود توريد. العروض بملفين منفصلين (فني ومالي)، فُتحت 2026-10-23. حالة المنافسة في 2026-12-10: مرحلة الترسية — لم تُعلن نتائج الترسية بعد.',
+        officialUrl: ET + '6ytLJUEDIRnoH0rc2ucKrg==',
+        wareedBid: { decision: 'bid', stage: 'evaluation', by: 'PMO Office', at: '2026-10-22',
+          rationale: 'Wareed submitted a bid on Etimad (PMO records).',
+          note: 'Submitted by Wareed under the PMO (Etimad tender no. 123758). Submission date shown is the deadline; the exact submission date, price and evaluation result are not recorded yet.' } },
 
       /* ---- NCP / MOH PPP projects (Wareed not among qualified bidders → partner / subcontract) ---- */
       { officialPlatform: 'moh', titleOriginal: 'National Chronic Kidney Disease and Dialysis Care Services Project (PPP)', issuingEntity: 'وزارة الصحة ووزارة الدفاع والمركز الوطني للتخصيص',
