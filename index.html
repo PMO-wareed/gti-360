@@ -749,6 +749,11 @@ window.GTI = window.GTI || {};
     const k = E.dedupKey(rec);
     if (k) { const hit = list.find(x => x.id !== rec.id && x.kind === rec.kind && E.dedupKey(x) === k); if (hit) return { match: hit, certainty: 'exact' }; }
     const t = E.norm(rec.titleOriginal);
+    // No reference number (plans, PPP, investment pages): same official page + same title is the same record.
+    if (t && rec.officialUrl) {
+      const hit = list.find(x => x.id !== rec.id && x.kind === rec.kind && x.officialUrl === rec.officialUrl && E.norm(x.titleOriginal) === t);
+      if (hit) return { match: hit, certainty: 'exact' };
+    }
     if (t && rec.publicationDate) {
       const hit = list.find(x => x.id !== rec.id && x.kind === rec.kind && E.norm(x.titleOriginal) === t && x.publicationDate === rec.publicationDate);
       if (hit) return { match: hit, certainty: 'possible' };
@@ -756,7 +761,7 @@ window.GTI = window.GTI || {};
     return null;
   };
   E.MERGE_FIELDS = ['titleOriginal', 'titleAr', 'titleEn', 'beneficiaryEntity', 'tenderNumber', 'procurementType', 'publicationDate', 'deadlineDate', 'deadlineTime', 'region', 'city',
-    'contractDuration', 'docFee', 'valuePublished', 'valueAwarded', 'awardedCompany', 'scope', 'eligibility', 'technicalReq', 'financialReq', 'licenses', 'accreditations', 'officialUrl', 'secondaryUrl'];
+    'contractDuration', 'docFee', 'valuePublished', 'valueAwarded', 'awardedCompany', 'scope', 'eligibility', 'technicalReq', 'financialReq', 'licenses', 'accreditations', 'guarantees', 'officialPlatform', 'officialUrl', 'secondaryUrl'];
   /* Never overwrite: fills blanks, records conflicts, keeps every source record. */
   E.merge = function (existing, incoming, sourceLabel, at) {
     const out = JSON.parse(JSON.stringify(existing));
@@ -1118,9 +1123,9 @@ window.GTI = window.GTI || {};
   const NUPCO_PLAN = 'https://www.nupco.com/%d8%a7%d9%84%d9%85%d9%86%d8%a7%d9%81%d8%b3%d8%a7%d8%aa/tenders-plan/';
   const NUPCO = 'الشركة الوطنية للشراء الموحد (نوبكو)';
   G.PUBLISHED = {
-    version: '2026-12-09.3',
-    capturedAt: '2026-12-09T13:40:00Z',
-    label: 'GTI 360 snapshot 2026-12-09 — Etimad, NUPCO, NCP, MOH, Invest Saudi',
+    version: '2026-12-10.1',
+    capturedAt: '2026-12-10T09:30:00Z',
+    label: 'GTI 360 snapshot 2026-12-10 — Etimad, NUPCO, NCP, MOH, Invest Saudi',
     inferred: [],
     records: [
       /* ---- Etimad: open service tender ---- */
@@ -1184,14 +1189,14 @@ window.GTI = window.GTI || {};
     sources: {
       etimad: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', reviewed: 70, authStatus: 'Public visitor pages — no login',
         notes: 'Healthcare activity (TenderActivityId=11) + keyword searches. Almost all healthcare tenders are supply / spare parts (excluded).' },
-      nupco: { status: 'partial', connector: 'html', domainVerified: true, outcome: 'partial', reviewed: 24, authStatus: 'Lists public; bidding via iNUPCO / SADA (supplier login)',
-        notes: 'Open list: 24 direct purchases, all supply. Tender plan read: 2 lab partnership items recorded.' },
+      nupco: { status: 'partial', connector: 'html', domainVerified: true, outcome: 'partial', reviewed: 25, authStatus: 'Lists public; bidding via iNUPCO / SADA (supplier login)',
+        notes: 'Open list: 24 direct purchases (all supply) + 1 new framework NPT0040/26 medical-equipment rental (excluded). GPPRR phase 2 / Reagent deal not yet published; tracked as plan items.' },
       healthholding: { status: 'auth_required', connector: 'portal', domainVerified: true, outcome: 'blocked', authStatus: 'Ataa supplier portal proc.health.sa — login required',
         notes: 'No public tender list; competitions are only on the Ataa supplier portal. A Wareed supplier account is needed.' },
       moh: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', authStatus: 'Public',
         notes: 'MOH tenders are published on Etimad. Announcements / news read for PPP projects (dialysis PPP, SABIC hospital award).' },
       ncp: { status: 'partial', connector: 'html', domainVerified: true, outcome: 'partial', authStatus: 'Investors portal investors.ncp.gov.sa — login required',
-        notes: 'Public news read (page 1). Project RFQs / documents are on the investors portal (login).' },
+        notes: 'Public news read (page 1): no new health project since the Umm Al-Qura EOI result. Project RFQs / documents are on the investors portal (login).' },
       investsaudi: { status: 'partial', connector: 'html', domainVerified: true, outcome: 'partial', authStatus: 'Public (listing loads by script)',
         notes: 'Healthcare opportunities filter: 1 opportunity listed (Integrated Private Hospital, Arar).' },
       furas: { status: 'partial', connector: 'html', domainVerified: true, outcome: 'partial', authStatus: 'Listing loads by script; login for applications',
