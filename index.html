@@ -1006,7 +1006,7 @@ window.GTI = window.GTI || {};
 
   /* A bid Wareed already made (recorded retroactively from PMO records): sets the bid decision and pipeline stage so the
      Bid / No-Bid Center, Active Bids, win-rate and reports reflect real history. Applied only when no decision exists yet. */
-  S.PAST_BID_STAGES = ['submitted', 'evaluation', 'won', 'lost', 'no_bid', 'contract_review', 'mobilization'];
+  S.PAST_BID_STAGES = ['preparation', 'review', 'exec_approval', 'submitted', 'evaluation', 'won', 'lost', 'no_bid', 'contract_review', 'mobilization'];
   S.applyPastBid = function (rec, b, label) {
     const decision = G.E.bidDecision[b.decision] ? b.decision : 'bid';
     rec.bidDecision = { decision, rationale: b.rationale || '', by: b.by || 'PMO Office', role: 'pmo', at: b.at || rec.deadlineDate || S.nowIso(), retroactive: true, source: label };
@@ -1152,9 +1152,9 @@ window.GTI = window.GTI || {};
   const NUPCO_PLAN = 'https://www.nupco.com/%d8%a7%d9%84%d9%85%d9%86%d8%a7%d9%81%d8%b3%d8%a7%d8%aa/tenders-plan/';
   const NUPCO = 'الشركة الوطنية للشراء الموحد (نوبكو)';
   G.PUBLISHED = {
-    version: '2026-12-12.1',
-    capturedAt: '2026-12-12T09:00:00Z',
-    label: 'GTI 360 snapshot 2026-12-12 — Etimad, NUPCO, NCP, MOH, Invest Saudi',
+    version: '2026-12-15.1',
+    capturedAt: '2026-12-15T11:00:00Z',
+    label: 'GTI 360 snapshot 2026-12-15 — Etimad, NCP investors portal, NUPCO, MOH, Invest Saudi',
     inferred: [],
     records: [
       /* ---- Etimad: open service tender ---- */
@@ -1162,7 +1162,18 @@ window.GTI = window.GTI || {};
         procurementType: 'PUBLIC', region: 'MULTI', city: 'الرياض، جدة، الدمام', publicationDate: '2026-12-09', deadlineDate: '2026-12-27', deadlineTime: '10:00',
         docFee: 1000, contractDuration: '12 شهر', guarantees: 'ضمان ابتدائي مطلوب؛ الضمان النهائي 5%',
         scope: 'تقديم الكشف الطبي المهني الخاص بالمرشحين الجدد، ويشمل فحوصات منها صورة الدم الكاملة (CBC). مكان التنفيذ: الرياض، جدة، الدمام.',
-        officialUrl: ET + 'aXJvi7MLQEu+9xDcuAA7Dw==' },
+        officialUrl: ET + 'aXJvi7MLQEu+9xDcuAA7Dw==',
+        wareedBid: { decision: 'bid', stage: 'preparation', by: 'PMO Office', at: '2026-12-14',
+          rationale: 'Management approved bidding (December 2026); technical proposal in preparation.',
+          note: 'Bid in preparation — enquiries close 2026-12-17, submission and opening 2026-12-27. Commercial details are kept off this shared page.' } },
+
+      /* ---- Etimad: open service tender (genetics) ---- */
+      { officialPlatform: 'etimad', titleOriginal: 'منافسة تسلسل الجينوم الكامل لمركز الملك عبدالله العالمي للأبحاث الطبية بالرياض التابع لجامعة الملك سعود بن عبدالعزيز للعلوم الصحية بوزارة الحرس الوطني',
+        issuingEntity: 'جامعة الملك سعود بن عبدالعزيز للعلوم الصحية', beneficiaryEntity: 'مركز الملك عبدالله العالمي للأبحاث الطبية — الرياض',
+        referenceNumber: '261239001395', tenderNumber: 'كاساو/2026/033', procurementType: 'PUBLIC', region: 'RIY', city: 'الرياض',
+        deadlineDate: '2026-12-30', deadlineTime: '09:59', docFee: 600, contractDuration: '2 شهر', guarantees: 'ضمان ابتدائي مطلوب (أو شهادة منشآت للمنشآت الصغيرة والمتوسطة)؛ الضمان النهائي 5%',
+        scope: 'خدمة تسلسل الجينوم الكامل (Whole Genome Sequencing) لمركز الملك عبدالله العالمي للأبحاث الطبية بالرياض. النشاط: الأنشطة الطبية؛ لا تشمل بنود توريد. آخر موعد للاستفسارات 2026-12-25؛ فتح العروض 2026-12-31؛ الترسية المتوقعة 2027-02-28؛ بدء الخدمة 2027-03-31. العرض الفني والمالي في ملف واحد.',
+        officialUrl: ET + 'MfrZoSTDkG8a3MuLr62nEw==' },
 
       /* ---- Past Wareed bids (retroactive, from PMO records) — tender values read from the Etimad visitor page ---- */
       { officialPlatform: 'etimad', titleOriginal: 'خدمات الرعاية الاجتماعية المنزلية للأشخاص ذوي الإعاقة من مستفيدي وزارة الموارد البشرية والتنمية الاجتماعية في مناطق المملكة',
@@ -1186,7 +1197,22 @@ window.GTI = window.GTI || {};
         issuingEntity: 'جامعة أم القرى والمركز الوطني للتخصيص', procurementType: 'OTHER', region: 'MAK', city: 'مكة المكرمة',
         scope: 'PPP to complete and operate Umm Al-Qura University Hospital, Makkah Region. EOI stage closed; 28 Sep 2026 NCP published 73 interested companies incl. 14 operators (AMI, Andalusia, Aster DM, Dallah, Dr. Sulaiman Al Habib, Fakeeh Care, InterHealth Canada, Saudi German Hospital, National Medical Care, Specialized Medical Company, Tamkeen, Twareat, IGHS, Marengo Asia) and 5 equipment & services companies.',
         officialUrl: 'https://ncp.gov.sa/en/MediaCenter/News/Pages/EOIResult-UmmAlQura-Uni-Hospital.aspx',
+        // 2026-12-15 (NCP investors portal): Request for Qualification open until 2027-01-25 (for EOI applicants); DBFOM, 30 years, 391 beds incl. diagnostic & supporting medical services.
+        deadlineDate: '2027-01-25', contractDuration: '30 سنة',
+        secondaryUrl: 'https://investors.ncp.gov.sa/Completion_and_Operation_of_Umm_Al_Qura_University_Hospital',
         analyst: { oppType: 'ppp', fit: 'P3', entity: 'PARTNER', note: 'Wareed did not submit an EOI. Route: hospital-lab / diagnostics partner to a shortlisted operator. Press reports an RFQ stage for EOI applicants (not confirmed on an NCP page).' } },
+
+      /* ---- NCP investors portal: upcoming university-hospital PPPs (project-document stage, not yet tendered) ---- */
+      { kind: 'plan', officialPlatform: 'ncp', titleOriginal: 'مستشفى جامعة الإمام عبد الرحمن بن فيصل (مشروع تخصيص)', issuingEntity: 'جامعة الإمام عبدالرحمن بن فيصل والمركز الوطني للتخصيص',
+        procurementType: 'OTHER', region: 'EAS', city: 'الدمام',
+        scope: 'مشروع تخصيص مستشفى جامعة الإمام عبدالرحمن بن فيصل على منصة المستثمرين بالمركز الوطني للتخصيص. المرحلة (2026-12-15): وثيقة المشروع — الانتهاء من وثيقة المشروع (لم يُطرح بعد). نوع العقد: بناء - تملك - تشغيل - نقل (BOOT). النطاق: يحدد لاحقاً.',
+        officialUrl: 'https://investors.ncp.gov.sa/Imam_Abdulrahman_Bin_Faisal_University_Hospital',
+        analyst: { oppType: 'ppp', fit: 'P3', entity: 'PARTNER', note: 'Early stage — prepare now: position Wareed as lab / home-care partner to likely operators before the EOI is launched.' } },
+      { kind: 'plan', officialPlatform: 'ncp', titleOriginal: 'مستشفى جامعة الملك خالد بأبها (مشروع تخصيص)', issuingEntity: 'جامعة الملك خالد والمركز الوطني للتخصيص',
+        procurementType: 'OTHER', region: 'ASR', city: 'أبها',
+        scope: 'تخصيص المستشفى الجامعي بما يشمل إكمال أعمال البناء والتجهيز والتشغيل الطبي وغير الطبي بالتكامل مع الخدمات التعليمية للجامعة والمنظومة الصحية من خلال القطاع الخاص. المرحلة (2026-12-15): وثيقة المشروع — الانتهاء من وثيقة المشروع (لم يُطرح بعد). نوع العقد والمدة: يحددان لاحقاً.',
+        officialUrl: 'https://investors.ncp.gov.sa/King_Khaled_University_Hospital_in_Abha',
+        analyst: { oppType: 'ppp', fit: 'P3', entity: 'PARTNER', note: 'Early stage — prepare now: lab / home-care partner for operators interested in the Abha hospital.' } },
 
       /* ---- Invest Saudi: healthcare investment opportunity ---- */
       { officialPlatform: 'investsaudi', titleOriginal: 'Integrated Private Hospital', issuingEntity: 'Invest Saudi (Ministry of Investment)', procurementType: 'OTHER', region: 'NOR', city: 'Arar',
@@ -1227,15 +1253,15 @@ window.GTI = window.GTI || {};
       pif: { checkedAt: '2026-12-09T13:40:00Z', status: 'manual', connector: 'manual', outcome: 'full', notes: 'No open healthcare partnership opportunity found.' },
       tendersalerts: { checkedAt: '2026-12-09T13:40:00Z', status: 'unavailable', connector: 'html', outcome: 'blocked', authStatus: 'Site did not respond',
         notes: 'tendersalerts.com did not resolve / connection reset — confirm the correct address.' },
-      etimad: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', reviewed: 62, authStatus: 'Public visitor pages — no login',
-        notes: 'Active healthcare tenders of the last week (13) + keyword searches "مختبر" / "رعاية" (49): new items are supply only (excluded). Tracked: HRSD home social care (123758) still at award stage, no result announced; Insurance Authority medical exams open until 2026-12-27.' },
-      nupco: { status: 'partial', connector: 'html', domainVerified: true, outcome: 'partial', reviewed: 24, authStatus: 'Lists public; bidding via iNUPCO / SADA (supplier login)',
+      etimad: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', reviewed: 52, authStatus: 'Public visitor pages — no login',
+        notes: 'ALL open tenders of the healthcare activity (11), every page (~48) + social-services and convalescence sub-activities. New relevant: whole-genome sequencing service, KAIMRC Riyadh (261239001395, closes 2026-12-30). Seen, outside scope: CT/MRI reading service, Royal Commission Yanbu (261139003174). Rest = supply / spare parts / maintenance (excluded). Etimad keyword search ignores the keyword — browse by activity instead.' },
+      nupco: { checkedAt: '2026-12-12T09:00:00Z', status: 'partial', connector: 'html', domainVerified: true, outcome: 'partial', reviewed: 24, authStatus: 'Lists public; bidding via iNUPCO / SADA (supplier login)',
         notes: 'Open list: 24 direct purchases, incl. 5 new (NDP1127, NDP1130–1133) — all supply (excluded).' },
-      moh: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', authStatus: 'Public',
+      moh: { checkedAt: '2026-12-12T09:00:00Z', status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', authStatus: 'Public',
         notes: 'News and announcements: no new tender, PPP or partnership item since 2026-12-08. MOH tenders are published on Etimad.' },
-      ncp: { status: 'partial', connector: 'html', domainVerified: true, outcome: 'partial', authStatus: 'Investors portal investors.ncp.gov.sa — login required',
-        notes: 'Public news read (page 1): no new health project since the Umm Al-Qura EOI result. Project RFQs / documents are on the investors portal (login).' },
-      investsaudi: { status: 'partial', connector: 'html', domainVerified: true, outcome: 'partial', authStatus: 'Public (listing loads by script)',
+      ncp: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', reviewed: 14, authStatus: 'Project pipeline public on investors.ncp.gov.sa; submissions need an investor account',
+        notes: 'Investors portal searched (hospital / health / kidney): Umm Al-Qura University Hospital — RFQ open until 2027-01-25; new pipeline: Imam Abdulrahman bin Faisal University Hospital (BOOT) and King Khalid University Hospital Abha — project-document stage; dialysis PPP — qualification closed; SABIC mental-health and Al-Ansar hospitals — financial close. Municipal food-safety labs (EOI closed) — not medical, excluded.' },
+      investsaudi: { checkedAt: '2026-12-12T09:00:00Z', status: 'partial', connector: 'html', domainVerified: true, outcome: 'partial', authStatus: 'Public (listing loads by script)',
         notes: 'Healthcare opportunities filter: still 1 opportunity listed (Integrated Private Hospital, Arar).' },
     },
   };
