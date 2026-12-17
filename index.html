@@ -1152,9 +1152,9 @@ window.GTI = window.GTI || {};
   const NUPCO_PLAN = 'https://www.nupco.com/%d8%a7%d9%84%d9%85%d9%86%d8%a7%d9%81%d8%b3%d8%a7%d8%aa/tenders-plan/';
   const NUPCO = 'الشركة الوطنية للشراء الموحد (نوبكو)';
   G.PUBLISHED = {
-    version: '2026-12-15.1',
-    capturedAt: '2026-12-15T11:00:00Z',
-    label: 'GTI 360 snapshot 2026-12-15 — Etimad, NCP investors portal, NUPCO, MOH, Invest Saudi',
+    version: '2026-12-16.1',
+    capturedAt: '2026-12-16T09:00:00Z',
+    label: 'GTI 360 snapshot 2026-12-16 — daily check: Etimad, NUPCO, MOH, NCP investors portal',
     inferred: [],
     records: [
       /* ---- Etimad: open service tender ---- */
@@ -1253,16 +1253,16 @@ window.GTI = window.GTI || {};
       pif: { checkedAt: '2026-12-09T13:40:00Z', status: 'manual', connector: 'manual', outcome: 'full', notes: 'No open healthcare partnership opportunity found.' },
       tendersalerts: { checkedAt: '2026-12-09T13:40:00Z', status: 'unavailable', connector: 'html', outcome: 'blocked', authStatus: 'Site did not respond',
         notes: 'tendersalerts.com did not resolve / connection reset — confirm the correct address.' },
-      etimad: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', reviewed: 52, authStatus: 'Public visitor pages — no login',
-        notes: 'ALL open tenders of the healthcare activity (11), every page (~48) + social-services and convalescence sub-activities. New relevant: whole-genome sequencing service, KAIMRC Riyadh (261239001395, closes 2026-12-30). Seen, outside scope: CT/MRI reading service, Royal Commission Yanbu (261139003174). Rest = supply / spare parts / maintenance (excluded). Etimad keyword search ignores the keyword — browse by activity instead.' },
-      nupco: { checkedAt: '2026-12-12T09:00:00Z', status: 'partial', connector: 'html', domainVerified: true, outcome: 'partial', reviewed: 24, authStatus: 'Lists public; bidding via iNUPCO / SADA (supplier login)',
-        notes: 'Open list: 24 direct purchases, incl. 5 new (NDP1127, NDP1130–1133) — all supply (excluded).' },
-      moh: { checkedAt: '2026-12-12T09:00:00Z', status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', authStatus: 'Public',
-        notes: 'News and announcements: no new tender, PPP or partnership item since 2026-12-08. MOH tenders are published on Etimad.' },
-      ncp: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', reviewed: 14, authStatus: 'Project pipeline public on investors.ncp.gov.sa; submissions need an investor account',
-        notes: 'Investors portal searched (hospital / health / kidney): Umm Al-Qura University Hospital — RFQ open until 2027-01-25; new pipeline: Imam Abdulrahman bin Faisal University Hospital (BOOT) and King Khalid University Hospital Abha — project-document stage; dialysis PPP — qualification closed; SABIC mental-health and Al-Ansar hospitals — financial close. Municipal food-safety labs (EOI closed) — not medical, excluded.' },
+      etimad: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', reviewed: 48, authStatus: 'Public visitor pages — no login',
+        notes: '2026-12-16: open tenders of the last week — healthcare activity (11, 24) + general services (19, 24). Nothing new in scope: KAIMRC research-supply direct purchases, spare parts, repairs, maintenance and rentals (excluded). Tracked: whole-genome sequencing (261239001395) open until 2026-12-30; Insurance Authority medical exams open until 2026-12-27; HRSD home social care (123758) still at award stage — no result announced. 2026-12-15: full sweep of activity 11 (~48) found the genome tender; CT/MRI reading service, Royal Commission Yanbu (261139003174) seen, outside scope.' },
+      nupco: { status: 'partial', connector: 'html', domainVerified: true, outcome: 'partial', reviewed: 24, authStatus: 'Lists public; bidding via iNUPCO / SADA (supplier login)',
+        notes: 'Open list 2026-12-16: 24 direct purchases (newest NDP1134–NDP1152) — all supply: medical consumables, eye, IVF, dialysis consumables, Hajj 1448 supplies and medicines (excluded). No service tender.' },
+      moh: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', authStatus: 'Public',
+        notes: 'News and announcements 2026-12-16: latest item still 2026-12-08 (home healthcare, 92,000 beneficiaries) — no tender, PPP or partnership. MOH tenders are published on Etimad.' },
+      ncp: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', reviewed: 30, authStatus: 'Project pipeline public on investors.ncp.gov.sa; submissions need an investor account',
+        notes: '2026-12-16: investors portal searched (hospital / health / medical / care / lab / kidney) — no new health project. Umm Al-Qura University Hospital RFQ open until 2027-01-25; Imam Abdulrahman bin Faisal and King Khalid (Abha) university hospitals — project-document stage; dialysis PPP — qualification closed. Excluded (not medical): municipal food-safety labs, environmental labs management. Already at financial close: radiology & medical imaging, Saudia medical services, SABIC mental-health and Al-Ansar hospitals.' },
       investsaudi: { checkedAt: '2026-12-12T09:00:00Z', status: 'partial', connector: 'html', domainVerified: true, outcome: 'partial', authStatus: 'Public (listing loads by script)',
-        notes: 'Healthcare opportunities filter: still 1 opportunity listed (Integrated Private Hospital, Arar).' },
+        notes: 'Healthcare opportunities filter (2026-12-12): 1 opportunity listed (Integrated Private Hospital, Arar). 2026-12-16 attempt: the opportunities page redirected to the home page — listing not readable, re-check next cycle.' },
     },
   };
 })(window.GTI);
