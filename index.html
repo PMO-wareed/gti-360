@@ -963,7 +963,7 @@ window.GTI = window.GTI || {};
      opts: { label, url, verified: { by, at, note }, inferred: [field] }. Returns 'created' | 'merged' | rejection text. */
   S.IMPORT_FIELDS = ['kind', 'titleOriginal', 'titleAr', 'titleEn', 'issuingEntity', 'beneficiaryEntity', 'referenceNumber', 'tenderNumber', 'procurementType', 'region', 'city', 'publicationDate', 'deadlineDate', 'deadlineTime',
     'contractDuration', 'docFee', 'valuePublished', 'valueAwarded', 'awardedCompany', 'awardDate', 'contractExpiry', 'expectedPublication', 'expectedSubmission', 'expectedAward', 'scope', 'eligibility', 'technicalReq',
-    'licenses', 'accreditations', 'guarantees', 'officialPlatform', 'officialUrl', 'secondaryUrl', 'planSourceUrl', 'awardSourceUrl', 'owner'];
+    'licenses', 'accreditations', 'guarantees', 'officialPlatform', 'officialUrl', 'secondaryUrl', 'planSourceUrl', 'awardSourceUrl', 'owner', 'bidders'];
   S.ingestRow = function (r, opts) {
     const now = S.nowIso(); const label = opts.label; const out = { conflicts: 0, notes: [] };
     const rec = { kind: ['tender', 'plan', 'award'].includes(r.kind) ? r.kind : 'tender', evidence: {}, gates: {}, scoreInputs: {}, documents: [], checklist: [], conflicts: [], sourceRecords: [], comments: [] };
@@ -977,6 +977,8 @@ window.GTI = window.GTI || {};
     Object.keys(rec).filter(k => S.IMPORT_FIELDS.includes(k) && k !== 'kind').forEach(k => (rec.evidence[k] = inferred.includes(k)
       ? { origin: 'rule', note: 'Inferred from the entity / title name, not printed on the source page', at: now }
       : { origin: 'source', url: rec.officialUrl || opts.url || null, note: label, at: now }));
+    // Per-record estimates shipped with a snapshot (e.g. contract expiry = planned start + term) are labelled, never shown as source values.
+    Object.entries(r.estimated || {}).forEach(([k, note]) => { if (rec[k] != null) rec.evidence[k] = { origin: 'rule', note, at: now }; });
     rec.verification = 'pending_manual';
     if (opts.verified && rec.officialUrl) {
       rec.verification = 'officially_verified'; rec.verifiedBy = opts.verified.by; rec.lastVerifiedAt = opts.verified.at; rec.linkValidatedAt = opts.verified.at; rec.verificationNote = opts.verified.note;
@@ -1151,10 +1153,20 @@ window.GTI = window.GTI || {};
   const ET = 'https://tenders.etimad.sa/Tender/DetailsForVisitor?STenderId=';
   const NUPCO_PLAN = 'https://www.nupco.com/%d8%a7%d9%84%d9%85%d9%86%d8%a7%d9%81%d8%b3%d8%a7%d8%aa/tenders-plan/';
   const NUPCO = 'الشركة الوطنية للشراء الموحد (نوبكو)';
+  const IS = 'https://investsaudi.sa/investment-opportunities?sectorId=healthcare-and-devices';
+  const EXP = { contractExpiry: 'Estimate: planned start date on the Etimad page + contract term; not a published expiry date' };
+  // One open Furas competition. big = hospital / medical city: needs an operator or investor partner.
+  const furas = (ref, title, entity, region, city, date, time, years, fee, area, big) => ({
+    officialPlatform: 'furas', titleOriginal: title, issuingEntity: entity, referenceNumber: ref, procurementType: 'OTHER', region, city, deadlineDate: date, deadlineTime: time,
+    docFee: fee, contractDuration: years + ' سنة',
+    scope: `منافسة استثمارية على موقع بلدي (الأنشطة الصحية): إنشاء وتشغيل وصيانة على حساب المستثمر. المساحة: ${area} م². مدة العقد ${years} سنة. الموعد المعروض هو تاريخ فتح المظاريف ${date}. شراء الكراسة والتقديم عبر حساب المستثمر في منصة فرص.`,
+    officialUrl: `https://furas.momah.gov.sa/ar/opportunity/${ref}?type=Investment`,
+    analyst: big ? { oppType: 'investment', fit: 'P3', entity: 'PARTNER', note: 'Hospital / medical-city scale: join an operator or investor as the laboratory and home-care partner rather than bidding alone.' }
+      : { oppType: 'investment', fit: 'P2', entity: 'WG', note: 'Medical complex / centre that can host a Wareed laboratory branch. Wareed would lease the site, build and operate; read the booklet for permitted activity and minimum rent before deciding.' } });
   G.PUBLISHED = {
-    version: '2026-12-16.1',
-    capturedAt: '2026-12-16T09:00:00Z',
-    label: 'GTI 360 snapshot 2026-12-16 — daily check: Etimad, NUPCO, MOH, NCP investors portal',
+    version: '2026-12-22.1',
+    capturedAt: '2026-12-22T22:00:00Z',
+    label: 'GTI 360 snapshot 2026-12-22 — deep sweep: Etimad (open, closed, awards), Furas, Invest Saudi, NCP, NUPCO, MOH',
     inferred: [],
     records: [
       /* ---- Etimad: open service tender ---- */
@@ -1226,6 +1238,91 @@ window.GTI = window.GTI || {};
         awardDate: '2026-06-19', awardedCompany: 'SEH Healthcare (SMC Healthcare) with Dr. Ebel Group and Health Gates Complex',
         scope: 'PPP operations contract for the SABIC Mental Health Hospital.', officialUrl: 'https://www.moh.gov.sa/en/ministry/mediacenter/news/pages/news-2026-06-19-001.aspx',
         analyst: { oppType: 'hist_award', fit: 'P3', entity: 'PARTNER', note: 'Competitor intelligence; possible lab-services subcontract with the operator.' } },
+
+      /* ---- Invest Saudi: standing healthcare listings (no reference, no dates published) — sector filter healthcare-and-devices, 2026-12-22 ---- */
+      { officialPlatform: 'investsaudi', titleOriginal: 'Laboratories', titleAr: 'مختبرات تشخيصية (فرصة استثمارية)', issuingEntity: 'Invest Saudi (Ministry of Investment)', procurementType: 'OTHER', region: 'HAI', city: 'Hail',
+        scope: 'Investment opportunity to build, finance and operate a diagnostic laboratory (immunology, biochemistry, microbiology, virology, haematology, genetics). Published: investment size SAR 10M–20M, expected IRR 10–15%, GDP impact SAR 150M–300M. No reference number, publication date or deadline is printed.',
+        officialUrl: IS, analyst: { oppType: 'investment', fit: 'P1', entity: 'WML', note: 'Exact match with Wareed Medical Laboratories. Standing listing without dates: confirm with Invest Saudi that it is still active before any study.' } },
+      { officialPlatform: 'investsaudi', titleOriginal: 'Home Healthcare', titleAr: 'الرعاية الصحية المنزلية (شراكة بين القطاعين)', issuingEntity: 'Invest Saudi (Ministry of Investment)', procurementType: 'OTHER', region: 'MULTI', city: 'Riyadh, Dammam',
+        scope: 'Home healthcare services by doctors, nurses and therapists in Riyadh and Dammam through a public-private partnership. No investment size, reference number or deadline is printed.',
+        officialUrl: IS, analyst: { oppType: 'ppp', fit: 'P1', entity: 'WHH', note: 'Exact match with Wareed Home Healthcare. Standing listing without dates: confirm status with Invest Saudi / NCP — no matching project is on the NCP investors portal today.' } },
+      { officialPlatform: 'investsaudi', titleOriginal: 'Long Term Care and Skilled Nursing Homes', titleAr: 'الرعاية طويلة الأمد ودور التمريض (شراكة بين القطاعين)', issuingEntity: 'Invest Saudi (Ministry of Investment)', procurementType: 'OTHER', region: 'MULTI', city: 'Riyadh, Dammam',
+        scope: 'Build, operate and maintain long-term care and skilled-nursing facilities in Riyadh and Dammam, including clinical care, through a public-private partnership. No investment size, reference number or deadline is printed.',
+        officialUrl: IS, analyst: { oppType: 'ppp', fit: 'P3', entity: 'PARTNER', note: 'Partner role: lab testing and home follow-up with a long-term-care operator. Status to be confirmed with Invest Saudi.' } },
+      { officialPlatform: 'investsaudi', titleOriginal: 'Virtual Care', titleAr: 'الرعاية الافتراضية (شراكة بين القطاعين)', issuingEntity: 'Invest Saudi (Ministry of Investment)', procurementType: 'OTHER', region: 'MULTI',
+        scope: 'Virtual-care initiatives in the health clusters under a private-sector participation / PPP model: tele-ICU, remote patient monitoring, self-care tools, virtual clinics and AI use cases. No investment size, reference number or deadline is printed.',
+        officialUrl: IS, analyst: { oppType: 'ppp', fit: 'P3', entity: 'PARTNER', note: 'Partner role: home visits, sampling and remote monitoring alongside a digital-health provider. Status to be confirmed with Invest Saudi.' } },
+      { officialPlatform: 'investsaudi', titleOriginal: 'Enhancing Primary Healthcare Centers', titleAr: 'تطوير مراكز الرعاية الصحية الأولية', issuingEntity: 'Invest Saudi (Ministry of Investment)', procurementType: 'OTHER', region: 'BAH', city: 'Al Baha',
+        scope: 'Upgrade of existing primary healthcare centres including delivery of clinical services. Published: investment size SAR 5M–20M, expected IRR 10–20%, GDP impact SAR 50M–300M. No reference number or deadline is printed.',
+        officialUrl: IS, analyst: { oppType: 'investment', fit: 'P2', entity: 'WG', note: 'Lab and home-care services fit a primary-care model. Status to be confirmed with Invest Saudi.' } },
+
+      /* ---- Furas (municipal investment portal): OPEN health-activity investment competitions, each read on its own page 2026-12-22.
+              deadlineDate = envelope-opening date printed on the page (the portal counts down to it). Pharmacies left out (2). ---- */
+      furas('01-26-009001-42001', 'إنشاء وتشغيل وصيانة مجمع عيادات طبية وخدمات إعادة تأهيل بمدينة جيزان', 'أمانة منطقة جازان', 'JAZ', 'جيزان', '2027-01-21', '11:00', 25, 1000, '1,000.5'),
+      furas('01-25-010301-4016', 'إنشاء وترميم وتشغيل وصيانة مركز طبي وعيادات تخصصية بمحافظة دومة الجندل', 'أمانة منطقة الجوف — بلدية محافظة دومة الجندل', 'JOF', 'دومة الجندل', '2027-01-20', '10:00', 25, 1000, '4,600'),
+      furas('01-26-013302-17002', 'إنشاء وترميم وتشغيل وصيانة موقع رقم ت 2 بمسمى نشاط مجمع طبي غرب الجامعة', 'أمانة منطقة الحدود الشمالية — بلدية محافظة طريف', 'NOR', 'طريف', '2027-01-19', '10:00', 25, 1500, '40,000'),
+      furas('01-26-016704-6', 'إنشاء وتشغيل وصيانة مجمع طبي — المحاني', 'أمانة محافظة الطائف — بلدية المحاني', 'MAK', 'المحاني', '2027-01-30', '10:10', 20, 1000, '2,922.65'),
+      furas('01-26-008001-21003', 'إنشاء وتشغيل وصيانة مركز خدمات صحية بضاحية بريدة', 'أمانة منطقة القصيم — بلدية شمال بريدة', 'QAS', 'بريدة', '2027-02-02', '10:00', 25, 500, '13,636'),
+      furas('01-22-015708-1008', 'إنشاء وتشغيل وصيانة مستوصف أهلي بمخطط التلال ت2', 'أمانة منطقة نجران — بلدية بئر عسكر', 'NAJ', 'بئر عسكر', '2027-02-04', '10:00', 25, 500, '7,200 (قائمة الفرص؛ صفحة الفرصة تعرض 0)'),
+      furas('01-26-009712-8005', 'إنشاء وترميم وتشغيل وصيانة مجمع طبي بالقرب من مبنى البلدية طريق الواجهة البحرية بالمضايا', 'أمانة منطقة جازان — بلدية المضايا', 'JAZ', 'المضايا', '2027-02-08', '10:00', 20, 1000, '3,126'),
+      furas('01-26-013001-38013', 'إنشاء وتشغيل وصيانة واستثمار أرض بحي المروج الشرقي قطعة رقم (ت46) لإقامة نشاط (مجمع طبي)', 'أمانة منطقة الحدود الشمالية — بلدية عرعر', 'NOR', 'عرعر', '2027-02-16', '13:00', 25, 2000, '8,771.58'),
+      furas('01-26-005303-12003', 'إنشاء وتشغيل وصيانة مجمع طبي جنوب حديقة جمدان', 'أمانة محافظة جدة — بلدية محافظة خليص', 'MAK', 'خليص', '2027-02-17', '13:00', 25, 1000, '39,403.19'),
+      furas('01-24-008202-26002', 'إنشاء وتشغيل وصيانة مدينة طبية بحي الربوة طريق محمد علي السويلم', 'أمانة منطقة القصيم — بلدية محافظة البكيرية', 'QAS', 'البكيرية', '2027-01-06', '09:00', 25, 3000, '53,558.63', true),
+      furas('01-26-008101-10002', 'إنشاء وتشغيل وصيانة مدينة احتواء الطبية', 'أمانة منطقة القصيم — بلدية محافظة عنيزة', 'QAS', 'عنيزة', '2027-01-27', '10:00', 25, 1000, '30,019.38', true),
+      furas('01-24-005301-1014', 'إنشاء وتشغيل وصيانة مستشفى أهلي بالكورنيش الغربي بمدينة القنفذة', 'أمانة محافظة جدة — بلدية محافظة القنفذة', 'MAK', 'القنفذة', '2027-02-02', '13:30', 25, 500, '39,925.98', true),
+      furas('01-26-006103-24004', 'إنشاء وتشغيل وصيانة مدينة طبية وخدمات مساندة بحي البديعة مخطط 422/3 بمحافظة القطيف', 'أمانة المنطقة الشرقية — بلدية القطيف', 'EAS', 'القطيف', '2027-02-03', '10:00', 25, 10000, '43,414.52', true),
+      furas('01-26-003001-80001', 'إنشاء وتشغيل وصيانة مستشفى، تقاطع طريق سالم بن عبيد مع طريق أميمة بنت قيس الغفارية', 'أمانة منطقة المدينة المنورة', 'MAD', 'المدينة المنورة', '2027-02-25', '13:00', 50, 5000, '14,406.06', true),
+      furas('01-26-006001-53008', 'إنشاء وتشغيل مستشفى تخصصي متقدم بالذكاء الاصطناعي في التشخيص والعلاج والتأهيل والرعاية لأصحاب الهمم بالخبر', 'أمانة المنطقة الشرقية', 'EAS', 'الخبر', '2027-03-24', '10:01', 50, 2500, '66,676.50 (قائمة الفرص؛ صفحة الفرصة تعرض 133,353)', true),
+
+      /* ---- Etimad: CLOSED service tenders with no award announced yet — not biddable; approach the winner as partner ---- */
+      { officialPlatform: 'etimad', titleOriginal: 'تقديم الخدمات الطبية للمركز الصحي بالموقع السادس بالرياض', issuingEntity: 'رئاسة الحرس الملكي', referenceNumber: '261139003442', tenderNumber: '202600061', procurementType: 'PUBLIC',
+        region: 'RIY', city: 'الرياض', publicationDate: '2026-11-11', deadlineDate: '2026-12-13', deadlineTime: '14:00', docFee: 1000, contractDuration: '5 سنة',
+        scope: 'تقديم الخدمات الطبية لمركز صحي بالرياض. لا تشمل بنود توريد. الحالة في 2026-12-22: مغلقة — تم فتح العروض الفنية ولم تُعلن الترسية. الترسية المتوقعة 2027-02-07.',
+        officialUrl: ET + 'LvaQnW+CYVl4nzN9mcLtzQ==', analyst: { oppType: 'partnership', fit: 'P3', entity: 'PARTNER', note: 'Closed for bidding. Offer reference-lab services to the winner once the award is announced (expected February 2027).' } },
+      { officialPlatform: 'etimad', titleOriginal: 'خدمة التنويم طويل الأمد (حسب الطلب) لمرضى مستشفى الإمام عبدالرحمن بن فيصل بالدمام', issuingEntity: 'الشؤون الصحية بوزارة الحرس الوطني', referenceNumber: '261039001655', tenderNumber: 'م ش ص/2026/118', procurementType: 'PUBLIC',
+        region: 'EAS', city: 'الدمام، الخبر، الظهران', publicationDate: '2026-10-06', deadlineDate: '2026-11-09', deadlineTime: '07:50', docFee: 1000, contractDuration: '1095 يوم',
+        scope: 'شراء خدمة تنويم طويل الأمد حسب الطلب لمرضى المستشفى. الحالة في 2026-12-22: مغلقة — مرحلة الترسية، ولم تُعلن النتيجة.',
+        officialUrl: ET + 'JDQJUvJdl9N2Mx8nbtNEog==', analyst: { oppType: 'partnership', fit: 'P3', entity: 'PARTNER', note: 'Closed for bidding. Lab services for long-stay patients can be offered to the winning operator.' } },
+      { officialPlatform: 'etimad', titleOriginal: 'استئجار أسرة لمرضى الرعاية الممتدة', issuingEntity: 'مستشفى الملك فهد للقوات المسلحة بجدة', referenceNumber: '260939005964', tenderNumber: '2026/10', procurementType: 'PUBLIC',
+        region: 'MAK', city: 'جدة', publicationDate: '2026-09-22', deadlineDate: '2026-10-23', deadlineTime: '10:00', docFee: 1000, contractDuration: '1 سنة',
+        scope: 'استئجار أسرة لمرضى الرعاية الممتدة. الحالة في 2026-12-22: مغلقة — التقييم المالي، ولم تُعلن الترسية. طُرحت منافسات مماثلة في 2024 (240639005082) و2025 (251039003829).',
+        officialUrl: ET + 'v6RDvVLrwToeft*@@**8*@@**M6gbQ==', analyst: { oppType: 'partnership', fit: 'P3', entity: 'PARTNER', note: 'Closed for bidding. Re-tendered every year — next round likely in autumn 2027 (pattern, not an announcement).' } },
+
+      /* ---- Etimad awards read on the result tab 2026-12-22: who wins Wareed-type services, at what price, and when the contract is due again.
+              Award dates are not printed on the visitor page. contractExpiry is an estimate (planned start + term). ---- */
+      { kind: 'award', officialPlatform: 'etimad', titleOriginal: 'شراء خدمات الرعاية المديدة والمنزلية من القطاع الخاص في منطقة الرياض', issuingEntity: 'مركز التأمين الصحي الوطني', referenceNumber: '250439016546', tenderNumber: 'CNHI.037.2025',
+        procurementType: 'FRAMEWORK', region: 'RIY', city: 'الرياض', publicationDate: '2025-07-07', deadlineDate: '2025-08-07', deadlineTime: '09:59', docFee: 1000, contractDuration: '18 شهر', bidders: 15,
+        awardedCompany: 'مستشفى أنفاس الراحة الطبية؛ مديدة للرعاية الطبية؛ الاختيار العربي للرعاية الممتدة؛ مستشفى الحياة الوطني', valueAwarded: 226435000, contractExpiry: '2027-02-25', estimated: EXP,
+        scope: 'اتفاقية إطارية مفتوحة لشراء خدمات الرعاية المديدة والمنزلية من القطاع الخاص. ترسية جزئية على أربع شركات، لكل منها 56,608,750 ريال (المجموع محسوب). تقدم 15 متنافساً.',
+        officialUrl: ET + 'jbqcVo6nMmwGMeKi848sNQ==', analyst: { oppType: 'hist_award', fit: 'P1', entity: 'WHH', note: 'Top watch item: the 18-month agreement is estimated to end around February 2027, so a new round is possible. Nothing has been announced — contact the National Center for Health Insurance now about provider requirements.' } },
+      { kind: 'award', officialPlatform: 'etimad', titleOriginal: 'تقديم خدمات الرعاية الصحية المنزلية', issuingEntity: 'مستشفى قوى الأمن بمنطقة الرياض', referenceNumber: '260139010188', tenderNumber: '2606', procurementType: 'PUBLIC', region: 'RIY', city: 'الرياض',
+        publicationDate: '2026-02-04', deadlineDate: '2026-03-30', deadlineTime: '09:50', docFee: 1000, contractDuration: '3 سنة', bidders: 18, awardedCompany: 'الشركة الوطنية للرعاية الطبية', valueAwarded: 22739663, contractExpiry: '2029-04-30', estimated: EXP,
+        scope: 'رعاية صحية منزلية (طبية وتمريضية وتأهيلية) للمرضى المحالين من المستشفى. تقدم 18 متنافساً، خمسة منهم مطابقون فنياً، ورست على أقل عرض مطابق.',
+        officialUrl: ET + 'z8lBbLEaN2yjl*@@**7xNxCzjQ==', analyst: { oppType: 'hist_award', fit: 'P1', entity: 'WHH', note: 'Awarded for 3 years. Possible subcontract with National Medical Care for home nursing and home sampling. 13 of 18 bids failed the technical review.' } },
+      { kind: 'award', officialPlatform: 'etimad', titleOriginal: 'تقديم خدمات الكشف الطبي الخاص بالتوظيف.', issuingEntity: 'هيئة التأمين', referenceNumber: '251039015568', tenderNumber: '2025437', procurementType: 'PUBLIC', region: 'RIY', city: 'الرياض',
+        publicationDate: '2025-10-23', deadlineDate: '2025-11-10', deadlineTime: '09:59', docFee: 600, contractDuration: '12 شهر', bidders: 11, awardedCompany: 'شركة مجمع الحرمين الأهلي الطبي', valueAwarded: 156400, contractExpiry: '2026-11-10', estimated: EXP,
+        scope: 'الدورة السابقة من منافسة الكشف الطبي لهيئة التأمين. تقدم 11 متنافساً، اثنان فقط مطابقان فنياً (156,400 و177,100 ريال)، ورست على الأقل منهما. نطاق العروض كلها: 133,400 إلى 575,000 ريال.',
+        officialUrl: ET + 'k6o7YbYdu4IvS9CvLaeVfw==', analyst: { oppType: 'hist_award', fit: 'P1', entity: 'WML', note: 'Previous cycle of the live tender 261239001885. 9 of 11 bids failed the technical review.' } },
+      { kind: 'award', officialPlatform: 'etimad', titleOriginal: 'الفحص الطبي ما قبل التوظيف', issuingEntity: 'هيئة الصحة العامة', referenceNumber: '251139005217', tenderNumber: 'PHA-2025-04-03', procurementType: 'FRAMEWORK', region: 'MULTI', city: 'عدة مناطق',
+        publicationDate: '2025-11-10', deadlineDate: '2025-11-26', deadlineTime: '09:59', docFee: 700, contractDuration: '3 سنة', bidders: 8, awardedCompany: 'شركة مختبر الفارابي الطبي', valueAwarded: 207000, contractExpiry: '2029-01-11', estimated: EXP,
+        scope: 'اتفاقية إطارية مغلقة: الأمراض المعدية وفحص السموم والمخدرات والفحص السريري للموظفين. تقدم 8 متنافسين، اثنان مطابقان فنياً.',
+        officialUrl: ET + 'TU9isrdM7o4tu*@@**JvplPq6g==', analyst: { oppType: 'hist_award', fit: 'P1', entity: 'WML', note: 'Competitor intelligence: Al Farabi holds this agreement for 3 years.' } },
+      { kind: 'award', officialPlatform: 'etimad', titleOriginal: 'اتفاقية إطارية للكشف الطبي للموظفين الجدد للبرنامج والجهات المستفيدة في كافة مناطق المملكة', issuingEntity: 'برنامج الخدمات المشتركة', referenceNumber: '250339015753', procurementType: 'FRAMEWORK', region: 'MULTI', city: 'كافة مناطق المملكة',
+        publicationDate: '2025-03-24', deadlineDate: '2025-05-11', deadlineTime: '10:00', docFee: 500, contractDuration: '3 سنة', bidders: 10, awardedCompany: 'رعاية العرب الطبية؛ مختبر الفارابي الطبي؛ البرج للمختبرات الطبية', contractExpiry: '2028-05-11', estimated: EXP,
+        scope: 'اتفاقية إطارية مفتوحة للكشف الطبي للموظفين الجدد. تقدم 10 متنافسين، أربعة مطابقون فنياً. ترسية جزئية بالمبالغ المنشورة: 1,392.75 و1,092.50 و1,293.75 ريال (أسعار وحدة على الأرجح، والصفحة لا توضح الوحدة).',
+        officialUrl: ET + 'VlzXQc0eAqRo6Yl8A4367A==', analyst: { oppType: 'hist_award', fit: 'P1', entity: 'WML', note: 'Kingdom-wide screening framework held by three competitors until about May 2028.' } },
+      { kind: 'award', officialPlatform: 'etimad', titleOriginal: 'اتفاقية تقديم خدمات الفحص الطبي لما قبل التوظيف', issuingEntity: 'نادي سباقات الخيل', referenceNumber: '260839002615', tenderNumber: '2307', procurementType: 'FRAMEWORK', region: 'RIY', city: 'الرياض',
+        publicationDate: '2026-08-11', deadlineDate: '2026-08-25', deadlineTime: '10:00', docFee: 700, contractDuration: '1 سنة', bidders: 16, awardedCompany: 'شركة سعود بن عبدالعزيز الشعلان للمختبرات', contractExpiry: '2027-09-10', estimated: EXP,
+        scope: 'اتفاقية إطارية مغلقة للفحص الطبي قبل التوظيف. تقدم 16 متنافساً كلهم مطابقون فنياً. رست على أقل عرض: 460 ريال (سعر وحدة على الأرجح، والصفحة لا توضح الوحدة)، والعروض من 460 إلى 1,945.80 ريال.',
+        officialUrl: ET + 'HRcwCshuItfNwQoc9CXPwg==', analyst: { oppType: 'hist_award', fit: 'P1', entity: 'WML', note: 'One-year agreement: a new round is likely around August–September 2027 (estimate).' } },
+      { kind: 'award', officialPlatform: 'etimad', titleOriginal: 'التحاليل الطفرات الوراثية الخليوية ٩ Cytogenetics mutation test part ٩', issuingEntity: 'مستشفى خميس مشيط', referenceNumber: '261139002288', tenderNumber: '1080438', procurementType: 'OTHER', region: 'ASR', city: 'خميس مشيط',
+        publicationDate: '2026-11-05', deadlineDate: '2026-11-08', deadlineTime: '09:59', docFee: 200, bidders: 1, awardedCompany: 'شركة خدمات المختبرات المتقدمة', valueAwarded: 99992.5,
+        scope: 'شراء مباشر لتحاليل الطفرات الوراثية. متقدم واحد فقط. يتكرر الشراء على أجزاء: أغسطس 2025، فبراير 2026، مايو 2026، ونوفمبر 2026 (تسعة أجزاء). قُرئت نتيجة الجزء 9 فقط.',
+        officialUrl: ET + 'ypbwCMxFq24wmS0mutvq3g==', analyst: { oppType: 'hist_award', fit: 'P1', entity: 'WML', note: 'Recurring genetic send-out testing with a single bidder. The bidding window is about 3 days: contact the hospital purchasing department to be invited before the next round.' } },
+      { kind: 'award', officialPlatform: 'etimad', titleOriginal: 'تحاليل مخبرية لعمل تطابق الأنسجة بين مريض الكلى والمتبرع', issuingEntity: 'مستشفى الملك فهد بجدة', referenceNumber: '260539007561', tenderNumber: 'ORN0000019272', procurementType: 'OTHER', region: 'MAK', city: 'جدة',
+        deadlineDate: '2026-05-24', deadlineTime: '09:59', docFee: 200, contractDuration: '30 يوم', bidders: 1, awardedCompany: 'الشركة السعودية للتشخيص المحدودة', valueAwarded: 96140,
+        scope: 'شراء مباشر لتحاليل تطابق الأنسجة لمرضى الكلى والمتبرعين. متقدم واحد فقط.',
+        officialUrl: ET + 'zvaXiLRTq0B6PA39Ld7O1A==', analyst: { oppType: 'hist_award', fit: 'P1', entity: 'WML', note: 'Send-out testing awarded to a single bidder; register with the hospital for the next direct purchase.' } },
     ],
     // Shipped in snapshot 2026-12-09.1 and judged unsuitable by PMO (supply / maintenance / non-medical lab).
     withdrawn: [
@@ -1245,24 +1342,24 @@ window.GTI = window.GTI || {};
     // Per source, what was actually checked (shown on the Sources page). checkedAt = when it was really last checked;
     // without it, the source was checked in this cycle (capturedAt).
     sources: {
-      healthholding: { checkedAt: '2026-12-09T13:40:00Z', status: 'auth_required', connector: 'portal', domainVerified: true, outcome: 'blocked', authStatus: 'Ataa supplier portal proc.health.sa — login required',
-        notes: 'No public tender list; competitions are only on the Ataa supplier portal. A Wareed supplier account is needed.' },
-      furas: { checkedAt: '2026-12-10T09:30:00Z', status: 'partial', connector: 'html', domainVerified: true, outcome: 'partial', authStatus: 'Listing loads by script; login for applications',
-        notes: 'No health-related opportunities found on the public pages.' },
+      healthholding: { status: 'partial', connector: 'portal', domainVerified: true, outcome: 'partial', authStatus: 'Ataa supplier portal proc.health.sa — login required',
+        notes: '2026-12-22: Health Holding site-lease offers on Furas read — cafés, ATMs, shops, telecom towers, parking and an administrative building only; no lab or care service. Service competitions stay on the Ataa supplier portal (Wareed supplier account needed) and were not read.' },
+      furas: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', reviewed: 17, authStatus: 'Public listing and detail pages; investor login to buy the booklet and apply',
+        notes: '2026-12-22: health-activity filter — 17 open competitions. 15 added (medical complexes, centres, hospitals, medical cities), each read on its own page; 2 pharmacies left out (Al-Harth, Jeddah). Social-activity filter: wedding halls and worker housing in the part read. The 2026-12-10 note "no health opportunities" was wrong: the listing had not loaded.' },
       modon: { checkedAt: '2026-12-09T13:40:00Z', status: 'manual', connector: 'manual', outcome: 'full', notes: 'No health-related opportunities found.' },
       pif: { checkedAt: '2026-12-09T13:40:00Z', status: 'manual', connector: 'manual', outcome: 'full', notes: 'No open healthcare partnership opportunity found.' },
       tendersalerts: { checkedAt: '2026-12-09T13:40:00Z', status: 'unavailable', connector: 'html', outcome: 'blocked', authStatus: 'Site did not respond',
         notes: 'tendersalerts.com did not resolve / connection reset — confirm the correct address.' },
-      etimad: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', reviewed: 48, authStatus: 'Public visitor pages — no login',
-        notes: '2026-12-16: open tenders of the last week — healthcare activity (11, 24) + general services (19, 24). Nothing new in scope: KAIMRC research-supply direct purchases, spare parts, repairs, maintenance and rentals (excluded). Tracked: whole-genome sequencing (261239001395) open until 2026-12-30; Insurance Authority medical exams open until 2026-12-27; HRSD home social care (123758) still at award stage — no result announced. 2026-12-15: full sweep of activity 11 (~48) found the genome tender; CT/MRI reading service, Royal Commission Yanbu (261139003174) seen, outside scope.' },
+      etimad: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', authStatus: 'Public visitor pages — no login',
+        notes: '2026-12-22 deep sweep: all 46 open healthcare-activity tenders, 25+ keyword searches, frameworks, revenue-share, recruitment, and page 1 of qualification invitations and announcements. No new open service tender in scope. Open now: Insurance Authority medical exams (until 2026-12-27) and whole-genome sequencing (until 2026-12-30). HRSD home social care (123758) still at award stage, no result. Added: 3 closed tenders awaiting award and 8 award results. Limit: visitors see about 48 results per search. Correction: keyword search does work; earlier notes that it does not came from reading the page too early.' },
       nupco: { status: 'partial', connector: 'html', domainVerified: true, outcome: 'partial', reviewed: 24, authStatus: 'Lists public; bidding via iNUPCO / SADA (supplier login)',
-        notes: 'Open list 2026-12-16: 24 direct purchases (newest NDP1134–NDP1152) — all supply: medical consumables, eye, IVF, dialysis consumables, Hajj 1448 supplies and medicines (excluded). No service tender.' },
+        notes: 'Open list 2026-12-22: 24 items (newest NDP1158/26) — medicines, consumables, devices, equipment rental and supply frameworks (excluded). NPT0048/26 home-care devices with associated services is a device supply framework under study (excluded). No service tender.' },
       moh: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', authStatus: 'Public',
-        notes: 'News and announcements 2026-12-16: latest item still 2026-12-08 (home healthcare, 92,000 beneficiaries) — no tender, PPP or partnership. MOH tenders are published on Etimad.' },
-      ncp: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', reviewed: 30, authStatus: 'Project pipeline public on investors.ncp.gov.sa; submissions need an investor account',
-        notes: '2026-12-16: investors portal searched (hospital / health / medical / care / lab / kidney) — no new health project. Umm Al-Qura University Hospital RFQ open until 2027-01-25; Imam Abdulrahman bin Faisal and King Khalid (Abha) university hospitals — project-document stage; dialysis PPP — qualification closed. Excluded (not medical): municipal food-safety labs, environmental labs management. Already at financial close: radiology & medical imaging, Saudia medical services, SABIC mental-health and Al-Ansar hospitals.' },
-      investsaudi: { checkedAt: '2026-12-12T09:00:00Z', status: 'partial', connector: 'html', domainVerified: true, outcome: 'partial', authStatus: 'Public (listing loads by script)',
-        notes: 'Healthcare opportunities filter (2026-12-12): 1 opportunity listed (Integrated Private Hospital, Arar). 2026-12-16 attempt: the opportunities page redirected to the home page — listing not readable, re-check next cycle.' },
+        notes: 'News 2026-12-22: latest item 2026-12-13 (drug-safety MoU with SCFHS and Naif University) — no tender, PPP or partnership. MOH tenders are published on Etimad.' },
+      ncp: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', authStatus: 'Project pipeline public on investors.ncp.gov.sa; submissions need an investor account',
+        notes: '2026-12-22: portal searched (hospital / care) — no new health project. Umm Al-Qura University Hospital qualification open until 2027-01-25; Imam Abdulrahman bin Faisal and King Khalid (Abha) university hospitals — project document completed, not tendered; dialysis PPP — qualification closed.' },
+      investsaudi: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', reviewed: 53, authStatus: 'Public (listing loads by script)',
+        notes: '2026-12-22: healthcare sector — 53 listings read; 5 service opportunities added (laboratories, home healthcare, long-term care, virtual care, primary care). Left out: about 40 factory / localisation listings, hospitals, rehabilitation and dialysis (dialysis already tracked via MOH). Biotechnology and pharma: 30 listings, manufacturing and R&D, none added. The earlier "1 opportunity" came from a wrong sector link. Listings carry no dates: confirm each is still active.' },
     },
   };
 })(window.GTI);
