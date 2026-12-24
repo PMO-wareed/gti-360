@@ -302,6 +302,7 @@ GTI.E = {
     submitted: ['Submission', 'التقديم'], evaluation: ['Evaluation', 'التقييم لدى الجهة'], won: ['Award', 'ترسية'], lost: ['Loss', 'خسارة'],
     contract_review: ['Contract Review', 'مراجعة العقد'], mobilization: ['Project Mobilization', 'تعبئة المشروع'],
     no_bid: ['No-Bid', 'عدم المشاركة'], monitoring: ['Monitoring', 'متابعة'],
+    closed_np: ['Closed — did not participate', 'مغلقة — لم نشارك'],
   },
   decision: {
     pursue_now: ['Pursue Immediately', 'المتابعة فوراً'], assess: ['Conduct Detailed Assessment', 'إجراء تقييم تفصيلي'],
@@ -348,11 +349,11 @@ GTI.E = {
   },
 };
 
-GTI.STAGE_ORDER = ['discovery', 'verification', 'screening', 'qualification', 'assessment', 'decision', 'preparation', 'review', 'exec_approval', 'submitted', 'evaluation', 'won', 'lost', 'contract_review', 'mobilization', 'no_bid', 'monitoring'];
+GTI.STAGE_ORDER = ['discovery', 'verification', 'screening', 'qualification', 'assessment', 'decision', 'preparation', 'review', 'exec_approval', 'submitted', 'evaluation', 'won', 'lost', 'contract_review', 'mobilization', 'no_bid', 'monitoring', 'closed_np'];
 GTI.STAGES_NEED_BID_APPROVAL = ['preparation', 'review', 'exec_approval', 'submitted', 'evaluation', 'won', 'lost', 'contract_review', 'mobilization'];
 GTI.STAGE_DEPT = { discovery: 'BD', verification: 'Tender office', screening: 'BD', qualification: 'BD + Operations', assessment: 'BD + Finance + Operations', decision: 'Executive Management',
   preparation: 'Tender office', review: 'PMO + Legal + Finance', exec_approval: 'Executive Management', submitted: 'Tender office', evaluation: 'BD', won: 'Executive Management', lost: 'BD',
-  contract_review: 'Legal & Contracts', mobilization: 'PMO + Operations', no_bid: 'BD', monitoring: 'BD' };
+  contract_review: 'Legal & Contracts', mobilization: 'PMO + Operations', no_bid: 'BD', monitoring: 'BD', closed_np: 'BD' };
 
 GTI.REGIONS = {
   RIY: ['Riyadh', 'الرياض'], MAK: ['Makkah', 'مكة المكرمة'], MAD: ['Madinah', 'المدينة المنورة'], EAS: ['Eastern Province', 'المنطقة الشرقية'],
@@ -544,10 +545,21 @@ window.GTI = window.GTI || {};
     if (rec.kind === 'plan') return rec.linkedId ? 'historical' : 'planned';
     if (rec.kind === 'award') return 'historical';
     if (rec.cancelled) return 'cancelled';
+    if (rec.entryClosed) return 'closed'; // entry stage (e.g. qualification) officially over although no date is published
     if (rec.awardedCompany || !E.isEmpty(rec.valueAwarded)) return 'awarded';
     const h = E.hoursLeft(rec, now);
     if (h == null) return 'no_deadline';
     return h > 0 ? 'open' : 'closed';
+  };
+
+  /* Finished without us (PMO, 2026-12-24): submission closed or contract awarded, and no Wareed bid / no-bid decision is recorded.
+     A recorded decision always wins: bids stay in their own stage, a deliberate No-Bid stays No-Bid. */
+  E.EARLY_STAGES = ['discovery', 'verification', 'screening', 'qualification', 'assessment', 'decision', 'monitoring'];
+  E.closedNotJoined = function (rec, now) {
+    if (rec.kind === 'plan' || (rec.stage && !E.EARLY_STAGES.concat('closed_np').includes(rec.stage))) return false;
+    if (rec.bidDecision && ['bid', 'bid_partner', 'no_bid'].includes(rec.bidDecision.decision)) return false;
+    if (/وريد|wareed/i.test(rec.awardedCompany || '')) return false;
+    return rec.kind === 'award' || ['closed', 'awarded'].includes(E.tenderStatus(rec, now));
   };
 
   /* "New" means newly published, not merely newly discovered. */
@@ -560,7 +572,7 @@ window.GTI = window.GTI || {};
   };
 
   E.isRelevant = rec => !['P5', 'EXCLUDED'].includes(rec.fit);
-  E.isActiveRelevant = (rec, now) => rec.kind === 'tender' && E.tenderStatus(rec, now) === 'open' && E.isRelevant(rec) && !['no_bid', 'lost'].includes(rec.stage);
+  E.isActiveRelevant = (rec, now) => rec.kind === 'tender' && E.tenderStatus(rec, now) === 'open' && E.isRelevant(rec) && !['no_bid', 'lost', 'closed_np'].includes(rec.stage);
 
   /* ---------- rule-based bilingual classification ---------- */
   E.classify = function (rec, capabilities) {
@@ -769,7 +781,7 @@ window.GTI = window.GTI || {};
     return null;
   };
   E.MERGE_FIELDS = ['titleOriginal', 'titleAr', 'titleEn', 'beneficiaryEntity', 'tenderNumber', 'procurementType', 'publicationDate', 'deadlineDate', 'deadlineTime', 'region', 'city',
-    'contractDuration', 'docFee', 'valuePublished', 'valueAwarded', 'awardedCompany', 'scope', 'eligibility', 'technicalReq', 'financialReq', 'licenses', 'accreditations', 'guarantees', 'officialPlatform', 'officialUrl', 'secondaryUrl'];
+    'contractDuration', 'docFee', 'valuePublished', 'valueAwarded', 'awardedCompany', 'scope', 'eligibility', 'technicalReq', 'financialReq', 'licenses', 'accreditations', 'guarantees', 'officialPlatform', 'officialUrl', 'secondaryUrl', 'entryClosed'];
   /* Never overwrite: fills blanks, records conflicts, keeps every source record. */
   E.merge = function (existing, incoming, sourceLabel, at) {
     const out = JSON.parse(JSON.stringify(existing));
@@ -894,7 +906,7 @@ window.GTI = window.GTI || {};
     G.SOURCES.forEach(s => { if (!db.sources.find(x => x.id === s.id)) db.sources.push(JSON.parse(JSON.stringify(s))); });
     S.db = db;
     if (env === 'demo' && !db.meta.seeded && G.demo) { G.demo.seed(S); db.meta.seeded = true; ENV_COLLS.forEach(c => S.save(c)); }
-    if (env === 'prod') S.syncPublished();
+    if (env === 'prod') { S.syncPublished(); S.sweepClosed(); }
   };
 
   S.save = function (coll) {
@@ -963,7 +975,7 @@ window.GTI = window.GTI || {};
      opts: { label, url, verified: { by, at, note }, inferred: [field] }. Returns 'created' | 'merged' | rejection text. */
   S.IMPORT_FIELDS = ['kind', 'titleOriginal', 'titleAr', 'titleEn', 'issuingEntity', 'beneficiaryEntity', 'referenceNumber', 'tenderNumber', 'procurementType', 'region', 'city', 'publicationDate', 'deadlineDate', 'deadlineTime',
     'contractDuration', 'docFee', 'valuePublished', 'valueAwarded', 'awardedCompany', 'awardDate', 'contractExpiry', 'expectedPublication', 'expectedSubmission', 'expectedAward', 'scope', 'eligibility', 'technicalReq',
-    'licenses', 'accreditations', 'guarantees', 'officialPlatform', 'officialUrl', 'secondaryUrl', 'planSourceUrl', 'awardSourceUrl', 'owner', 'bidders'];
+    'licenses', 'accreditations', 'guarantees', 'officialPlatform', 'officialUrl', 'secondaryUrl', 'planSourceUrl', 'awardSourceUrl', 'owner', 'bidders', 'entryClosed'];
   S.ingestRow = function (r, opts) {
     const now = S.nowIso(); const label = opts.label; const out = { conflicts: 0, notes: [] };
     const rec = { kind: ['tender', 'plan', 'award'].includes(r.kind) ? r.kind : 'tender', evidence: {}, gates: {}, scoreInputs: {}, documents: [], checklist: [], conflicts: [], sourceRecords: [], comments: [] };
@@ -988,7 +1000,11 @@ window.GTI = window.GTI || {};
     rec.sourceRecords = [{ label, at: now, url: rec.officialUrl || rec.secondaryUrl || opts.url || null, payload: r }];
     const dup = E.findDuplicate(rec, S.db.opportunities);
     if (dup && dup.certainty === 'exact') {
-      const m = E.merge(dup.match, rec, label, now);
+      // changed: { field: { from } } = the official page itself now shows another value than an earlier snapshot read.
+      // Applied only while the record still holds that earlier value; anything a user changed goes through the conflict path.
+      const base = JSON.parse(JSON.stringify(dup.match));
+      Object.entries(r.changed || {}).forEach(([k, c]) => { if (rec[k] != null && E.same(base[k], c.from)) { base[k] = rec[k]; base.evidence = base.evidence || {}; base.evidence[k] = rec.evidence[k]; } });
+      const m = E.merge(base, rec, label, now);
       if (r.wareedBid && !dup.match.bidDecision) S.applyPastBid(m.merged, r.wareedBid, label);
       S.upsertOpp(m.merged, { auditNote: 'merge: ' + label, source: opts.source || 'import' });
       return Object.assign(out, { result: 'merged', conflicts: m.conflicts.length });
@@ -1036,7 +1052,7 @@ window.GTI = window.GTI || {};
       // Match by reference number, or by exact title for records that have none (plans, PPP, investment pages).
       const hit = o => w.ref ? o.referenceNumber === w.ref : (w.title && E.norm(o.titleOriginal) === E.norm(w.title));
       S.db.opportunities.filter(o => hit(o) && (o.sourceRecords || []).some(s => /snapshot/i.test(s.label || ''))).forEach(o => {
-        const worked = o.bidDecision || (o.comments || []).length || !['discovery', 'verification', 'screening', 'monitoring'].includes(o.stage);
+        const worked = o.bidDecision || (o.comments || []).length || !['discovery', 'verification', 'screening', 'monitoring', 'closed_np'].includes(o.stage);
         if (worked) S.upsertOpp(Object.assign({}, o, { fit: 'EXCLUDED', withdrawnReason: w.reason }), { auditNote: 'withdrawn by shared snapshot (kept: user activity): ' + w.reason, source: 'published', silent: true });
         else { S.deleteOpp(o.id); S.db.notifications = S.db.notifications.filter(n => n.oppId !== o.id); S.save('notifications'); }
         res.withdrawn++;
@@ -1058,6 +1074,20 @@ window.GTI = window.GTI || {};
     S.save('sources'); S.save('syncRuns');
     S.audit('published_sync', null, `${P.label}: ${res.created} created, ${res.merged} merged, ${res.conflicts} conflicts, ${res.rejected} rejected, ${res.withdrawn} withdrawn`);
     return res;
+  };
+
+  /* Move finished records Wareed did not bid on to 'closed_np'; bring one back when its deadline was extended. Runs on every start. */
+  S.sweepClosed = function () {
+    let moved = 0;
+    S.db.opportunities.slice().forEach(o => {
+      const done = E.closedNotJoined(o);
+      const stage = done && o.stage !== 'closed_np' ? 'closed_np' : !done && o.stage === 'closed_np' && E.tenderStatus(o) === 'open' ? 'discovery' : null;
+      if (!stage) return;
+      const evidence = Object.assign({}, o.evidence, { stage: { origin: 'rule', at: S.nowIso(), note: stage === 'closed_np' ? 'Closed or awarded, and no Wareed bid is recorded (PMO rule, 2026-12-24). Record a Bid decision if Wareed did take part.' : 'Deadline extended — reopened' } });
+      S.upsertOpp(Object.assign({}, o, { stage, evidence }), { auditNote: 'stage: ' + o.stage + ' → ' + stage, source: 'rule', silent: true });
+      moved++;
+    });
+    return moved;
   };
 
   S.deleteOpp = function (id) {
@@ -1163,10 +1193,11 @@ window.GTI = window.GTI || {};
     officialUrl: `https://furas.momah.gov.sa/ar/opportunity/${ref}?type=Investment`,
     analyst: big ? { oppType: 'investment', fit: 'P3', entity: 'PARTNER', note: 'Hospital / medical-city scale: join an operator or investor as the laboratory and home-care partner rather than bidding alone.' }
       : { oppType: 'investment', fit: 'P2', entity: 'WG', note: 'Medical complex / centre that can host a Wareed laboratory branch. Wareed would lease the site, build and operate; read the booklet for permitted activity and minimum rent before deciding.' } });
+  const qatif = (date, years) => furas('01-26-006103-24004', 'إنشاء وتشغيل وصيانة مدينة طبية وخدمات مساندة بحي البديعة مخطط 422/3 بمحافظة القطيف', 'أمانة المنطقة الشرقية — بلدية القطيف', 'EAS', 'القطيف', date, '10:00', years, 10000, '43,414.52', true);
   G.PUBLISHED = {
-    version: '2026-12-22.1',
-    capturedAt: '2026-12-22T22:00:00Z',
-    label: 'GTI 360 snapshot 2026-12-22 — deep sweep: Etimad (open, closed, awards), Furas, Invest Saudi, NCP, NUPCO, MOH',
+    version: '2026-12-24.2',
+    capturedAt: '2026-12-24T10:50:00Z',
+    label: 'GTI 360 snapshot 2026-12-24 — Etimad, Furas, NCP, NUPCO, MOH rechecked; closed tenders Wareed did not join moved to their own stage',
     inferred: [],
     records: [
       /* ---- Etimad: open service tender ---- */
@@ -1185,7 +1216,15 @@ window.GTI = window.GTI || {};
         referenceNumber: '261239001395', tenderNumber: 'كاساو/2026/033', procurementType: 'PUBLIC', region: 'RIY', city: 'الرياض',
         deadlineDate: '2026-12-30', deadlineTime: '09:59', docFee: 600, contractDuration: '2 شهر', guarantees: 'ضمان ابتدائي مطلوب (أو شهادة منشآت للمنشآت الصغيرة والمتوسطة)؛ الضمان النهائي 5%',
         scope: 'خدمة تسلسل الجينوم الكامل (Whole Genome Sequencing) لمركز الملك عبدالله العالمي للأبحاث الطبية بالرياض. النشاط: الأنشطة الطبية؛ لا تشمل بنود توريد. آخر موعد للاستفسارات 2026-12-25؛ فتح العروض 2026-12-31؛ الترسية المتوقعة 2027-02-28؛ بدء الخدمة 2027-03-31. العرض الفني والمالي في ملف واحد.',
-        officialUrl: ET + 'MfrZoSTDkG8a3MuLr62nEw==' },
+        officialUrl: ET + 'MfrZoSTDkG8a3MuLr62nEw==',
+        wareedBid: { decision: 'no_bid', stage: 'no_bid', by: 'PMO Office', at: '2026-12-24',
+          rationale: 'Wareed will not participate (PMO decision, 2026-12-24). No reason recorded.' } },
+
+      /* ---- Etimad: open service tender (partner role), new 2026-12-23 ---- */
+      { officialPlatform: 'etimad', titleOriginal: 'مشروع تقديم خدمات مناظير القولون للكشف المبكر عن سرطان القولون', issuingEntity: 'مستشفى الملك فهد للقوات المسلحة بجدة', referenceNumber: '261239005675', tenderNumber: '2026/17', procurementType: 'PUBLIC',
+        region: 'MAK', city: 'جدة', publicationDate: '2026-12-23', deadlineDate: '2027-01-07', deadlineTime: '09:59', docFee: 1000, contractDuration: '3 سنة', guarantees: 'ضمان ابتدائي مطلوب؛ الضمان النهائي 5%',
+        scope: 'تحويل الحالات التي تفوق طاقة قسم الجهاز الهضمي والمناظير إلى مقدم خدمة خارجي لإجراء مناظير القولون لمنسوبي وزارة الدفاع وعائلاتهم. لا تشمل بنود توريد. آخر موعد للاستفسارات 2027-01-02؛ فتح العروض 2027-01-08؛ الترسية المتوقعة 2027-03-24؛ بدء الخدمة 2027-03-27. العرض الفني والمالي في ملف واحد.',
+        officialUrl: ET + 'lzxztIZpyyJsP1iuP81Z3w==', analyst: { oppType: 'partnership', fit: 'P3', entity: 'PARTNER', note: 'Wareed does not perform endoscopy. Possible partner role: histopathology of biopsies and pre-procedure lab tests for a bidding endoscopy centre. The public page does not mention lab work: confirm in the booklet.' } },
 
       /* ---- Past Wareed bids (retroactive, from PMO records) — tender values read from the Etimad visitor page ---- */
       { officialPlatform: 'etimad', titleOriginal: 'خدمات الرعاية الاجتماعية المنزلية للأشخاص ذوي الإعاقة من مستفيدي وزارة الموارد البشرية والتنمية الاجتماعية في مناطق المملكة',
@@ -1204,6 +1243,7 @@ window.GTI = window.GTI || {};
         scope: 'PPP for chronic kidney disease and dialysis care: at least 11,500 target beneficiaries; private partner provides facilities, equipment, health IT and staff for in-centre and home dialysis. 04 Oct 2026: 12 qualified bidders proceed to the next competition stages — National Medical Care & NephroTech; DiMed Saudi, SMC & Saedan; Gulf Medical & B. Braun; NephroPlus & Faisaliah Medical Systems; Weigao & Anfas; Burjeel Arabia; DaVita; Diaverum; NephroCare Saudi; US Renal Care; Dr. Sulaiman Al Habib; Al Mana General Hospitals.',
         officialUrl: 'https://www.moh.gov.sa/en/ministry/mediacenter/news/pages/news-2026-10-04-001.aspx',
         secondaryUrl: 'https://www.moh.gov.sa/en/ministry/mediacenter/ads/pages/ads-2026-05-04-001.aspx',
+        entryClosed: 'Qualification is over: 12 bidders qualified (MOH, 2026-10-04); Wareed is not among them.',
         analyst: { oppType: 'ppp', fit: 'P3', entity: 'PARTNER', note: 'Qualification closed (Wareed not qualified). Approach qualified consortia now for lab testing of dialysis patients and home-dialysis nursing as subcontractor.' } },
       { officialPlatform: 'ncp', titleOriginal: 'استكمال وتشغيل مستشفى جامعة أم القرى (شراكة بين القطاعين العام والخاص)', titleEn: 'Completion and Operation of Umm Al-Qura University Hospital (PPP)',
         issuingEntity: 'جامعة أم القرى والمركز الوطني للتخصيص', procurementType: 'OTHER', region: 'MAK', city: 'مكة المكرمة',
@@ -1270,7 +1310,8 @@ window.GTI = window.GTI || {};
       furas('01-24-008202-26002', 'إنشاء وتشغيل وصيانة مدينة طبية بحي الربوة طريق محمد علي السويلم', 'أمانة منطقة القصيم — بلدية محافظة البكيرية', 'QAS', 'البكيرية', '2027-01-06', '09:00', 25, 3000, '53,558.63', true),
       furas('01-26-008101-10002', 'إنشاء وتشغيل وصيانة مدينة احتواء الطبية', 'أمانة منطقة القصيم — بلدية محافظة عنيزة', 'QAS', 'عنيزة', '2027-01-27', '10:00', 25, 1000, '30,019.38', true),
       furas('01-24-005301-1014', 'إنشاء وتشغيل وصيانة مستشفى أهلي بالكورنيش الغربي بمدينة القنفذة', 'أمانة محافظة جدة — بلدية محافظة القنفذة', 'MAK', 'القنفذة', '2027-02-02', '13:30', 25, 500, '39,925.98', true),
-      furas('01-26-006103-24004', 'إنشاء وتشغيل وصيانة مدينة طبية وخدمات مساندة بحي البديعة مخطط 422/3 بمحافظة القطيف', 'أمانة المنطقة الشرقية — بلدية القطيف', 'EAS', 'القطيف', '2027-02-03', '10:00', 25, 10000, '43,414.52', true),
+      // Official page changed between 2026-12-22 and 2026-12-24: opening date 2027-02-03 → 2027-03-29, term 25 → 50 years.
+      Object.assign(qatif('2027-03-29', 50), { changed: { deadlineDate: { from: '2027-02-03' }, contractDuration: { from: '25 سنة' }, scope: { from: qatif('2027-02-03', 25).scope } } }),
       furas('01-26-003001-80001', 'إنشاء وتشغيل وصيانة مستشفى، تقاطع طريق سالم بن عبيد مع طريق أميمة بنت قيس الغفارية', 'أمانة منطقة المدينة المنورة', 'MAD', 'المدينة المنورة', '2027-02-25', '13:00', 50, 5000, '14,406.06', true),
       furas('01-26-006001-53008', 'إنشاء وتشغيل مستشفى تخصصي متقدم بالذكاء الاصطناعي في التشخيص والعلاج والتأهيل والرعاية لأصحاب الهمم بالخبر', 'أمانة المنطقة الشرقية', 'EAS', 'الخبر', '2027-03-24', '10:01', 50, 2500, '66,676.50 (قائمة الفرص؛ صفحة الفرصة تعرض 133,353)', true),
 
@@ -1342,23 +1383,23 @@ window.GTI = window.GTI || {};
     // Per source, what was actually checked (shown on the Sources page). checkedAt = when it was really last checked;
     // without it, the source was checked in this cycle (capturedAt).
     sources: {
-      healthholding: { status: 'partial', connector: 'portal', domainVerified: true, outcome: 'partial', authStatus: 'Ataa supplier portal proc.health.sa — login required',
+      healthholding: { checkedAt: '2026-12-22T22:00:00Z', status: 'partial', connector: 'portal', domainVerified: true, outcome: 'partial', authStatus: 'Ataa supplier portal proc.health.sa — login required',
         notes: '2026-12-22: Health Holding site-lease offers on Furas read — cafés, ATMs, shops, telecom towers, parking and an administrative building only; no lab or care service. Service competitions stay on the Ataa supplier portal (Wareed supplier account needed) and were not read.' },
-      furas: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', reviewed: 17, authStatus: 'Public listing and detail pages; investor login to buy the booklet and apply',
-        notes: '2026-12-22: health-activity filter — 17 open competitions. 15 added (medical complexes, centres, hospitals, medical cities), each read on its own page; 2 pharmacies left out (Al-Harth, Jeddah). Social-activity filter: wedding halls and worker housing in the part read. The 2026-12-10 note "no health opportunities" was wrong: the listing had not loaded.' },
+      furas: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', reviewed: 16, authStatus: 'Public listing and detail pages; investor login to buy the booklet and apply',
+        notes: '2026-12-24: health-activity filter shows 15 open items — 14 already tracked and 1 pharmacy (left out); no new one. The 15 tracked opportunities were re-read on their own pages: 14 unchanged; Qatif medical city moved to 2027-03-29 with a 50-year term, and is now listed under another activity.' },
       modon: { checkedAt: '2026-12-09T13:40:00Z', status: 'manual', connector: 'manual', outcome: 'full', notes: 'No health-related opportunities found.' },
       pif: { checkedAt: '2026-12-09T13:40:00Z', status: 'manual', connector: 'manual', outcome: 'full', notes: 'No open healthcare partnership opportunity found.' },
       tendersalerts: { checkedAt: '2026-12-09T13:40:00Z', status: 'unavailable', connector: 'html', outcome: 'blocked', authStatus: 'Site did not respond',
         notes: 'tendersalerts.com did not resolve / connection reset — confirm the correct address.' },
       etimad: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', authStatus: 'Public visitor pages — no login',
-        notes: '2026-12-22 deep sweep: all 46 open healthcare-activity tenders, 25+ keyword searches, frameworks, revenue-share, recruitment, and page 1 of qualification invitations and announcements. No new open service tender in scope. Open now: Insurance Authority medical exams (until 2026-12-27) and whole-genome sequencing (until 2026-12-30). HRSD home social care (123758) still at award stage, no result. Added: 3 closed tenders awaiting award and 8 award results. Limit: visitors see about 48 results per search. Correction: keyword search does work; earlier notes that it does not came from reading the page too early.' },
+        notes: '2026-12-24: all 46 open healthcare-activity tenders, page 1 of general services, and 15 keyword searches. New: colonoscopy screening services, King Fahd Armed Forces Hospital Jeddah (partner role, until 2027-01-07). Left out: radiotherapy, CT/MRI reading, SFDA laboratory inspection-maintenance-calibration, supplies. Insurance Authority exams (2026-12-27 10:00) and genome (2026-12-30) unchanged. HRSD 123758 still at award stage, no result; the 3 closed tenders have no award yet. Limit: visitors see about 48 results per search.' },
       nupco: { status: 'partial', connector: 'html', domainVerified: true, outcome: 'partial', reviewed: 24, authStatus: 'Lists public; bidding via iNUPCO / SADA (supplier login)',
-        notes: 'Open list 2026-12-22: 24 items (newest NDP1158/26) — medicines, consumables, devices, equipment rental and supply frameworks (excluded). NPT0048/26 home-care devices with associated services is a device supply framework under study (excluded). No service tender.' },
+        notes: 'Open list 2026-12-24: 24 items (newest NDP1169/26) — medicines, consumables, lab items, devices, equipment rental and supply frameworks (excluded). NPT0048/26 home-care devices with associated services is still under study (device supply, excluded). No service tender.' },
       moh: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', authStatus: 'Public',
-        notes: 'News 2026-12-22: latest item 2026-12-13 (drug-safety MoU with SCFHS and Naif University) — no tender, PPP or partnership. MOH tenders are published on Etimad.' },
+        notes: 'News 2026-12-24: latest item 2026-12-22 (flu vaccination call); announcements: latest 2026-08-15. No tender, PPP or partnership in the headlines. MOH tenders are published on Etimad.' },
       ncp: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', authStatus: 'Project pipeline public on investors.ncp.gov.sa; submissions need an investor account',
-        notes: '2026-12-22: portal searched (hospital / care) — no new health project. Umm Al-Qura University Hospital qualification open until 2027-01-25; Imam Abdulrahman bin Faisal and King Khalid (Abha) university hospitals — project document completed, not tendered; dialysis PPP — qualification closed.' },
-      investsaudi: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', reviewed: 53, authStatus: 'Public (listing loads by script)',
+        notes: '2026-12-24: hospital search — same five projects, no change. Umm Al-Qura University Hospital qualification open until 2027-01-25; Imam Abdulrahman bin Faisal and King Khalid (Abha) university hospitals — project document completed, not tendered; dialysis PPP — qualification closed.' },
+      investsaudi: { checkedAt: '2026-12-22T22:00:00Z', status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', reviewed: 53, authStatus: 'Public (listing loads by script)',
         notes: '2026-12-22: healthcare sector — 53 listings read; 5 service opportunities added (laboratories, home healthcare, long-term care, virtual care, primary care). Left out: about 40 factory / localisation listings, hospitals, rehabilitation and dialysis (dialysis already tracked via MOH). Biotechnology and pharma: 30 listings, manufacturing and R&D, none added. The earlier "1 opportunity" came from a wrong sector link. Listings carry no dates: confirm each is still active.' },
     },
   };
@@ -1406,7 +1447,7 @@ window.GTI = window.GTI || {};
   const VCLASS = { officially_verified: 'ok', secondary_verified: 'ok2', partially_verified: 'warn', official_restricted: 'warn', pending_manual: 'warn', conflicting: 'crit', source_unavailable: 'muted', unverified: 'muted' };
   U.verif = v => `<span class="pill ${VCLASS[v] || 'muted'}" title="${U.esc(U.lab('verification', v))}"><i></i>${U.esc(U.lab('verification', v || 'unverified'))}</span>`;
   U.fit = f => (f ? `<span class="fit fit-${f}">${f === 'EXCLUDED' ? 'EX' : f}</span>` : '<span class="fit">—</span>');
-  U.status = (rec) => { const s = E.tenderStatus(rec); return `<span class="st st-${s}">${U.esc(U.lab('tenderStatus', s))}</span>`; };
+  U.status = (rec) => { if (rec.stage === 'closed_np') return `<span class="st st-closed">${U.esc(U.lab('stage', 'closed_np'))}</span>`; const s = E.tenderStatus(rec); return `<span class="st st-${s}">${U.esc(U.lab('tenderStatus', s))}</span>`; };
   U.demoTag = rec => (rec && rec.isDemo ? `<span class="demo-tag">${U.t('demo_record')}</span>` : '');
   U.origin = (rec, f) => { const ev = rec.evidence && rec.evidence[f]; if (!ev) return ''; return `<span class="origin o-${ev.origin}" title="${U.esc((ev.note || '') + (ev.url ? ' · ' + ev.url : ''))}">${U.esc(U.lab('origin', ev.origin))}</span>`; };
   U.deadline = rec => {
@@ -1572,10 +1613,11 @@ window.GTI = window.GTI || {};
     awarded: [['Awarded opportunities', 'الفرص المرساة'], r => E.tenderStatus(r) === 'awarded' || r.stage === 'won' || r.kind === 'award'],
     expired: [['Expired opportunities', 'الفرص المنتهية'], r => r.kind === 'tender' && E.tenderStatus(r) === 'closed'],
     no_bid: [['No-Bid opportunities', 'قرارات عدم المشاركة'], r => r.stage === 'no_bid'],
+    closed_np: [['Closed — did not participate', 'مغلقة — لم نشارك'], r => r.stage === 'closed_np'],
     active: [['Active relevant opportunities', 'الفرص النشطة ذات الصلة'], r => E.isActiveRelevant(r)],
     qualified: [['Qualified', 'مؤهلة'], r => E.isActiveRelevant(r) && E.GTEstage(r.stage, 'qualification')],
   };
-  E.GTEstage = (s, ref) => { const o = G.STAGE_ORDER; return o.indexOf(s) >= o.indexOf(ref) && !['no_bid', 'monitoring', 'lost'].includes(s); };
+  E.GTEstage = (s, ref) => { const o = G.STAGE_ORDER; return o.indexOf(s) >= o.indexOf(ref) && !['no_bid', 'monitoring', 'lost', 'closed_np'].includes(s); };
 
   /* ---------- filtering ---------- */
   const FKEYS = ['q', 'preset', 'kind', 'entity', 'fit', 'verification', 'region', 'status', 'stage', 'oppType', 'owner', 'sourceId'];
@@ -1687,7 +1729,7 @@ window.GTI = window.GTI || {};
       <a class="ttl" href="#/opp/${o.id}">${esc(o.titleOriginal)}</a>${U.demoTag(o)}<div class="muted small">${esc(o.issuingEntity || '')} · <span class="mono">${esc(o.referenceNumber || '')}</span></div>
       <div class="row">${U.deadline(o)}<span class="grow"></span>${V.scoreCell(o)}</div><div class="row small">${U.quickLink(o)}</div></div>`;
     function kanban(r) {
-      const stages = ['discovery', 'verification', 'screening', 'qualification', 'assessment', 'decision', 'preparation', 'review', 'exec_approval', 'submitted', 'evaluation', 'won', 'lost', 'no_bid'];
+      const stages = ['discovery', 'verification', 'screening', 'qualification', 'assessment', 'decision', 'preparation', 'review', 'exec_approval', 'submitted', 'evaluation', 'won', 'lost', 'no_bid', 'closed_np'];
       return `<div class="kanban">${stages.map(s => { const c = r.filter(o => o.stage === s); return `<div class="kcol"><h4>${esc(U.lab('stage', s))} <span>${c.length}</span></h4>${c.map(o => `<a class="kcard" href="#/opp/${o.id}">${U.fit(o.fit)} ${esc(o.titleOriginal)}${o.isDemo ? '<span class="demo-tag">DEMO</span>' : ''}<div class="muted small">${U.deadline(o)}</div></a>`).join('')}</div>`; }).join('')}</div>`;
     }
     function calendar(r) {
@@ -1886,7 +1928,7 @@ window.GTI = window.GTI || {};
     const can = S().can('edit');
     const stages = G.STAGE_ORDER;
     return `<div class="cols2"><section class="panel"><h3>${L('Workflow stage', 'مرحلة سير العمل')}</h3>
-      <div class="stagebar">${['discovery', 'verification', 'screening', 'qualification', 'assessment', 'decision', 'preparation', 'review', 'exec_approval', 'submitted', 'evaluation', 'won', 'contract_review', 'mobilization'].map(s => `<span class="${s === o.stage ? 'on' : stages.indexOf(s) < stages.indexOf(o.stage) ? 'done' : ''}" title="${esc(U.lab('stage', s))} — ${esc(G.STAGE_DEPT[s])}">${esc(U.lab('stage', s))}</span>`).join('')}</div>
+      <div class="stagebar">${['discovery', 'verification', 'screening', 'qualification', 'assessment', 'decision', 'preparation', 'review', 'exec_approval', 'submitted', 'evaluation', 'won', 'contract_review', 'mobilization'].map(s => `<span class="${s === o.stage ? 'on' : !['no_bid', 'monitoring', 'closed_np'].includes(o.stage) && stages.indexOf(s) < stages.indexOf(o.stage) ? 'done' : ''}" title="${esc(U.lab('stage', s))} — ${esc(G.STAGE_DEPT[s])}">${esc(U.lab('stage', s))}</span>`).join('')}</div>
       ${can ? `<div class="formrow"><select id="mv">${U.opts('stage', o.stage)}</select><button class="btn sm" data-act="move-stage">${L('Move', 'نقل')}</button></div>` : ''}
       <dl class="fl">${fr(L('Bid decision', 'قرار المشاركة'), o.bidDecision ? `<b>${esc(U.lab('bidDecision', o.bidDecision.decision))}</b> · ${esc(o.bidDecision.by)} (${esc(U.lab('role', o.bidDecision.role))}) · ${U.dt(o.bidDecision.at)}<div class="small">${esc(o.bidDecision.rationale || '')}</div>` : L('Not decided', 'لم يُتخذ'))}
       ${fr(L('Executive approval of final bid', 'الاعتماد التنفيذي للعرض'), o.execApproval ? `${esc(o.execApproval.by)} · ${U.dt(o.execApproval.at)}` : L('Not approved', 'غير معتمد'))}
@@ -2254,6 +2296,7 @@ window.GTI = window.GTI || {};
   /* ======== Bid / No-Bid Center (§16) ======== */
   V.bid = function (el) {
     const L = all().filter(o => o.kind === 'tender' && E.tenderStatus(o) === 'open' && ['qualification', 'assessment', 'decision', 'screening', 'verification', 'discovery'].includes(o.stage) && E.isRelevant(o));
+    const missed = all().filter(o => o.stage === 'closed_np' && E.isRelevant(o)).sort((a, b) => ((b.deadlineDate || b.awardDate || '') > (a.deadlineDate || a.awardDate || '') ? 1 : -1));
     const decided = all().filter(o => o.bidDecision).sort((a, b) => (b.bidDecision.at > a.bidDecision.at ? 1 : -1));
     const raci = [['Initial Screening', 'BD', 'BD Manager', 'PMO, Operations', 'Executive'], ['Qualification', 'BD', 'BD Manager', 'Quality & Compliance, Legal', 'PMO'], ['Detailed Assessment', 'BD, Finance, Operations', 'PMO Manager', 'Legal, HR, IT', 'Executive'],
       ['Bid / No-Bid Decision', 'PMO', 'Executive Management (Approver)', 'Finance, Operations', 'All stakeholders'], ['Bid Preparation', 'Tender office', 'PMO Manager', 'All departments', 'Executive'], ['Internal Review', 'PMO, Legal, Finance', 'PMO Manager', 'Quality', 'Executive'],
@@ -2263,6 +2306,8 @@ window.GTI = window.GTI || {};
         ${L.map(o => { const r = V.recOf(o); const g = o.gates || {}; return `<tr><td>${U.fit(o.fit)}</td><td><a href="#/opp/${o.id}?tab=strategy">${esc(o.titleOriginal)}</a>${U.demoTag(o)}</td><td>${U.deadline(o)}</td><td>${V.scoreCell(o)}</td>
         <td class="small">${Object.keys(E.GATES).map(k => `<span class="gate g-${g[k] || 'unknown'}" title="${esc(U.tl(E.GATES[k]))}">${(g[k] || '?')[0].toUpperCase()}</span>`).join('')}</td><td><span class="rec rec-${r.code}">${esc(U.lab('decision', r.code))}</span></td><td class="small">${esc(U.lab('stage', o.stage))}</td>
         <td>${S().can('decide_bid') ? `<button class="btn xs primary" data-dec="${o.id}">${T2('Decide', 'قرار')}</button>` : `<span class="muted small">${T2('Approver role required', 'يتطلب دور معتمد')}</span>`}</td></tr>`; }).join('') || `<tr><td colspan="8" class="empty">${t('no_records')}</td></tr>`}</tbody></table>`) +
+      panel(T2('Closed — Wareed did not participate', 'مغلقة — لم تشارك فيها وريد') + ` (${missed.length})`, `<table class="grid"><thead><tr><th>${T2('Fit', 'الملاءمة')}</th><th>${T2('Opportunity', 'الفرصة')}</th><th>${T2('Entity', 'الجهة')}</th><th>${T2('Closed on', 'تاريخ الإغلاق')}</th><th>${T2('Awarded to', 'المرساة على')}</th></tr></thead><tbody>
+        ${missed.map(o => `<tr><td>${U.fit(o.fit)}</td><td><a href="#/opp/${o.id}">${esc(o.titleOriginal)}</a>${U.demoTag(o)}</td><td class="small">${esc(o.issuingEntity || '')}</td><td>${o.deadlineDate ? U.date(o.deadlineDate) : `<span class="nf small">${t('not_published')}</span>`}</td><td class="small">${o.awardedCompany ? esc(o.awardedCompany) : T2('No award recorded', 'لا ترسية مسجلة')}</td></tr>`).join('') || `<tr><td colspan="5" class="empty">${t('no_records')}</td></tr>`}</tbody></table>`) +
       `<div class="cols2">${panel(T2('Decision history', 'سجل القرارات'), decided.length ? `<table class="mini">${decided.map(o => `<tr><td class="small">${U.dt(o.bidDecision.at)}</td><td><a href="#/opp/${o.id}">${esc(o.titleOriginal)}</a></td><td><b>${esc(U.lab('bidDecision', o.bidDecision.decision))}</b></td><td class="small">${esc(o.bidDecision.by)} · ${T2('system', 'النظام')}: ${esc(U.lab('decision', o.bidDecision.systemRecommendation || ''))}</td></tr>`).join('')}</table>` : `<p class="muted">${t('no_records')}</p>`)}
       ${panel(T2('RACI matrix (default — adjust in governance policy)', 'مصفوفة RACI (افتراضية)'), `<table class="mini"><tr><th>${T2('Stage', 'المرحلة')}</th><th>R</th><th>A</th><th>C</th><th>I</th></tr>${raci.map(r => `<tr>${r.map(c => `<td class="small">${esc(c)}</td>`).join('')}</tr>`).join('')}</table>`)}</div>`;
     el.onclick = e => { const b = e.target.closest('[data-dec]'); if (b) V.decisionModal(S().opp(b.dataset.dec)); };
