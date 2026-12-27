@@ -621,7 +621,11 @@ window.GTI = window.GTI || {};
     const healthContext = Object.keys(hits).length > 0 || G.HEALTH_CONTEXT.some(has);
     // Wareed policy (confirmed by PMO, 2026-12-09): Wareed has no supply activity and does not do maintenance or
     // facility works, so these tenders are EXCLUDED (outside scope) and hidden from the working views.
-    if (supply.length && !serviceGroups.length) {
+    if (/انشاء( و\S+)* وتشغيل/.test(E.norm(rec.titleOriginal))) {
+      // Policy (PMO, 2026-12-27): build-and-operate competitions (Furas municipal sites and similar) are not a Wareed activity.
+      type = 'other'; fit = 'EXCLUDED';
+      notes.push('Build-and-operate investment (إنشاء وتشغيل) — not a Wareed activity (excluded).');
+    } else if (supply.length && !serviceGroups.length) {
       type = /consumab|reagent|kit|مستلزمات|كواشف|محاليل|مستهلكات/.test(supply.join(' ')) ? 'consum_supply' : 'equip_supply';
       fit = 'EXCLUDED';
       notes.push('Supply tender — Wareed has no supply activity (excluded).');
@@ -1199,6 +1203,7 @@ window.GTI = window.GTI || {};
    EXCEPT large supply-led tenders that include lab / home-care services (partnership, P3), and strategic PPP /
    investment opportunities. Analyser + reagent deals (reagent rental, pay-per-result e.g. NUPCO GPPRR) are EXCLUDED:
    they are bid by the manufacturers that supply Wareed itself (PMO, 2026-12-10). `analyst` = analyst judgement that overrides the rule-based classifier (labelled in the record).
+   Build-and-operate competitions (إنشاء وتشغيل, e.g. Furas municipal sites) are EXCLUDED (PMO, 2026-12-27).
    To refresh: replace records / withdrawn / sources, bump version and capturedAt, then run build-single.ps1. */
 'use strict';
 (function (G) {
@@ -1209,19 +1214,10 @@ window.GTI = window.GTI || {};
   const SL = 'https://tenders.etimad.sa/AnnouncementSuppliersTemplate/AnnouncementSuppliersTemplateDetailsForSuppliers?announcmentIdString=';
   const BSF = 'https://argaamplus.s3.amazonaws.com/9aa700d2-bce7-4dd1-a78b-5e7895d800ec.pdf';
   const EXP = { contractExpiry: 'Estimate: planned start date on the Etimad page + contract term; not a published expiry date' };
-  // One open Furas competition. big = hospital / medical city: needs an operator or investor partner.
-  const furas = (ref, title, entity, region, city, date, time, years, fee, area, big) => ({
-    officialPlatform: 'furas', titleOriginal: title, issuingEntity: entity, referenceNumber: ref, procurementType: 'OTHER', region, city, deadlineDate: date, deadlineTime: time,
-    docFee: fee, contractDuration: years + ' سنة',
-    scope: `منافسة استثمارية على موقع بلدي (الأنشطة الصحية): إنشاء وتشغيل وصيانة على حساب المستثمر. المساحة: ${area} م². مدة العقد ${years} سنة. الموعد المعروض هو تاريخ فتح المظاريف ${date}. شراء الكراسة والتقديم عبر حساب المستثمر في منصة فرص.`,
-    officialUrl: `https://furas.momah.gov.sa/ar/opportunity/${ref}?type=Investment`,
-    analyst: big ? { oppType: 'investment', fit: 'P3', entity: 'PARTNER', note: 'Hospital / medical-city scale: join an operator or investor as the laboratory and home-care partner rather than bidding alone.' }
-      : { oppType: 'investment', fit: 'P2', entity: 'WG', note: 'Medical complex / centre that can host a Wareed laboratory branch. Wareed would lease the site, build and operate; read the booklet for permitted activity and minimum rent before deciding.' } });
-  const qatif = (date, years) => furas('01-26-006103-24004', 'إنشاء وتشغيل وصيانة مدينة طبية وخدمات مساندة بحي البديعة مخطط 422/3 بمحافظة القطيف', 'أمانة المنطقة الشرقية — بلدية القطيف', 'EAS', 'القطيف', date, '10:00', years, 10000, '43,414.52', true);
   G.PUBLISHED = {
-    version: '2026-12-26.1',
-    capturedAt: '2026-12-26T14:50:00Z',
-    label: 'GTI 360 snapshot 2026-12-26 — Insurance Authority bid submitted; Etimad supplier lists and NUPCO service tenders added',
+    version: '2026-12-27.1',
+    capturedAt: '2026-12-27T07:00:00Z',
+    label: 'GTI 360 snapshot 2026-12-27 — build-and-operate (إنشاء وتشغيل) opportunities removed; sources last checked 2026-12-26',
     inferred: [],
     records: [
       /* ---- Etimad: open service tender ---- */
@@ -1322,25 +1318,6 @@ window.GTI = window.GTI || {};
         scope: 'Upgrade of existing primary healthcare centres including delivery of clinical services. Published: investment size SAR 5M–20M, expected IRR 10–20%, GDP impact SAR 50M–300M. No reference number or deadline is printed.',
         officialUrl: IS, analyst: { oppType: 'investment', fit: 'P2', entity: 'WG', note: 'Lab and home-care services fit a primary-care model. Status to be confirmed with Invest Saudi.' } },
 
-      /* ---- Furas (municipal investment portal): OPEN health-activity investment competitions, each read on its own page 2026-12-22.
-              deadlineDate = envelope-opening date printed on the page (the portal counts down to it). Pharmacies left out (2). ---- */
-      furas('01-26-009001-42001', 'إنشاء وتشغيل وصيانة مجمع عيادات طبية وخدمات إعادة تأهيل بمدينة جيزان', 'أمانة منطقة جازان', 'JAZ', 'جيزان', '2027-01-21', '11:00', 25, 1000, '1,000.5'),
-      furas('01-25-010301-4016', 'إنشاء وترميم وتشغيل وصيانة مركز طبي وعيادات تخصصية بمحافظة دومة الجندل', 'أمانة منطقة الجوف — بلدية محافظة دومة الجندل', 'JOF', 'دومة الجندل', '2027-01-20', '10:00', 25, 1000, '4,600'),
-      furas('01-26-013302-17002', 'إنشاء وترميم وتشغيل وصيانة موقع رقم ت 2 بمسمى نشاط مجمع طبي غرب الجامعة', 'أمانة منطقة الحدود الشمالية — بلدية محافظة طريف', 'NOR', 'طريف', '2027-01-19', '10:00', 25, 1500, '40,000'),
-      furas('01-26-016704-6', 'إنشاء وتشغيل وصيانة مجمع طبي — المحاني', 'أمانة محافظة الطائف — بلدية المحاني', 'MAK', 'المحاني', '2027-01-30', '10:10', 20, 1000, '2,922.65'),
-      furas('01-26-008001-21003', 'إنشاء وتشغيل وصيانة مركز خدمات صحية بضاحية بريدة', 'أمانة منطقة القصيم — بلدية شمال بريدة', 'QAS', 'بريدة', '2027-02-02', '10:00', 25, 500, '13,636'),
-      furas('01-22-015708-1008', 'إنشاء وتشغيل وصيانة مستوصف أهلي بمخطط التلال ت2', 'أمانة منطقة نجران — بلدية بئر عسكر', 'NAJ', 'بئر عسكر', '2027-02-04', '10:00', 25, 500, '7,200 (قائمة الفرص؛ صفحة الفرصة تعرض 0)'),
-      furas('01-26-009712-8005', 'إنشاء وترميم وتشغيل وصيانة مجمع طبي بالقرب من مبنى البلدية طريق الواجهة البحرية بالمضايا', 'أمانة منطقة جازان — بلدية المضايا', 'JAZ', 'المضايا', '2027-02-08', '10:00', 20, 1000, '3,126'),
-      furas('01-26-013001-38013', 'إنشاء وتشغيل وصيانة واستثمار أرض بحي المروج الشرقي قطعة رقم (ت46) لإقامة نشاط (مجمع طبي)', 'أمانة منطقة الحدود الشمالية — بلدية عرعر', 'NOR', 'عرعر', '2027-02-16', '13:00', 25, 2000, '8,771.58'),
-      furas('01-26-005303-12003', 'إنشاء وتشغيل وصيانة مجمع طبي جنوب حديقة جمدان', 'أمانة محافظة جدة — بلدية محافظة خليص', 'MAK', 'خليص', '2027-02-17', '13:00', 25, 1000, '39,403.19'),
-      furas('01-24-008202-26002', 'إنشاء وتشغيل وصيانة مدينة طبية بحي الربوة طريق محمد علي السويلم', 'أمانة منطقة القصيم — بلدية محافظة البكيرية', 'QAS', 'البكيرية', '2027-01-06', '09:00', 25, 3000, '53,558.63', true),
-      furas('01-26-008101-10002', 'إنشاء وتشغيل وصيانة مدينة احتواء الطبية', 'أمانة منطقة القصيم — بلدية محافظة عنيزة', 'QAS', 'عنيزة', '2027-01-27', '10:00', 25, 1000, '30,019.38', true),
-      furas('01-24-005301-1014', 'إنشاء وتشغيل وصيانة مستشفى أهلي بالكورنيش الغربي بمدينة القنفذة', 'أمانة محافظة جدة — بلدية محافظة القنفذة', 'MAK', 'القنفذة', '2027-02-02', '13:30', 25, 500, '39,925.98', true),
-      // Official page changed between 2026-12-22 and 2026-12-24: opening date 2027-02-03 → 2027-03-29, term 25 → 50 years.
-      Object.assign(qatif('2027-03-29', 50), { changed: { deadlineDate: { from: '2027-02-03' }, contractDuration: { from: '25 سنة' }, scope: { from: qatif('2027-02-03', 25).scope } } }),
-      furas('01-26-003001-80001', 'إنشاء وتشغيل وصيانة مستشفى، تقاطع طريق سالم بن عبيد مع طريق أميمة بنت قيس الغفارية', 'أمانة منطقة المدينة المنورة', 'MAD', 'المدينة المنورة', '2027-02-25', '13:00', 50, 5000, '14,406.06', true),
-      furas('01-26-006001-53008', 'إنشاء وتشغيل مستشفى تخصصي متقدم بالذكاء الاصطناعي في التشخيص والعلاج والتأهيل والرعاية لأصحاب الهمم بالخبر', 'أمانة المنطقة الشرقية', 'EAS', 'الخبر', '2027-03-24', '10:01', 50, 2500, '66,676.50 (قائمة الفرص؛ صفحة الفرصة تعرض 133,353)', true),
-
       /* ---- Etimad: CLOSED service tenders with no award announced yet — not biddable; approach the winner as partner ---- */
       { officialPlatform: 'etimad', titleOriginal: 'تقديم الخدمات الطبية للمركز الصحي بالموقع السادس بالرياض', issuingEntity: 'رئاسة الحرس الملكي', referenceNumber: '261139003442', tenderNumber: '202600061', procurementType: 'PUBLIC',
         region: 'RIY', city: 'الرياض', publicationDate: '2026-11-11', deadlineDate: '2026-12-13', deadlineTime: '14:00', docFee: 1000, contractDuration: '5 سنة',
@@ -1435,6 +1412,8 @@ window.GTI = window.GTI || {};
     ],
     // Shipped in snapshot 2026-12-09.1 and judged unsuitable by PMO (supply / maintenance / non-medical lab).
     withdrawn: [
+      // Shipped until 2026-12-26.1; PMO 2026-12-27: build-and-operate competitions do not fit Wareed at all.
+      ...['01-26-009001-42001', '01-25-010301-4016', '01-26-013302-17002', '01-26-016704-6', '01-26-008001-21003', '01-22-015708-1008', '01-26-009712-8005', '01-26-013001-38013', '01-26-005303-12003', '01-24-008202-26002', '01-26-008101-10002', '01-24-005301-1014', '01-26-003001-80001', '01-26-006001-53008', '01-26-006103-24004'].map(ref => ({ ref, reason: 'Build-and-operate (إنشاء وتشغيل) municipal investment — not an activity of Wareed (PMO, 2026-12-27)' })),
       { ref: '261139011334', reason: 'Scope includes supply of consumables — Wareed has no supply activity' },
       { ref: '261139011354', reason: 'Scope includes supply of consumables — Wareed has no supply activity' },
       { ref: '261139011358', reason: 'Scope includes supply of consumables — Wareed has no supply activity' },
@@ -1451,21 +1430,21 @@ window.GTI = window.GTI || {};
     // Per source, what was actually checked (shown on the Sources page). checkedAt = when it was really last checked;
     // without it, the source was checked in this cycle (capturedAt).
     sources: {
-      healthholding: { status: 'partial', connector: 'portal', domainVerified: true, outcome: 'partial', reviewed: 1, authStatus: 'Ataa public list ataa.health.sa; documents and bidding need a supplier login',
+      healthholding: { checkedAt: '2026-12-26T14:50:00Z', status: 'partial', connector: 'portal', domainVerified: true, outcome: 'partial', reviewed: 1, authStatus: 'Ataa public list ataa.health.sa; documents and bidding need a supplier login',
         notes: '2026-12-26: Ataa now has a public competitions list. One active competition only: T-2026-0045 catering services (not relevant). News: latest 2026-12-20, nothing relevant. Competitions visible only after supplier login were not read.' },
-      furas: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', reviewed: 15, authStatus: 'Public listing and detail pages; investor login to buy the booklet and apply',
-        notes: '2026-12-26: health-activity filter shows the same 15 open items — 14 tracked and 1 pharmacy (left out); remaining days match the tracked dates. Qatif medical city page re-read: unchanged (2027-03-29, 50 years). No new opportunity.' },
-      modon: { status: 'unavailable', connector: 'manual', outcome: 'blocked', authStatus: 'Site closed the connection', notes: '2026-12-26: modon.gov.sa closed the connection, so it was not checked. Last completed check 2026-12-09: no health-related opportunities.' },
+      furas: { checkedAt: '2026-12-26T14:50:00Z', status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', reviewed: 15, authStatus: 'Public listing and detail pages; investor login to buy the booklet and apply',
+        notes: '2026-12-26: 15 open health-activity items read — 14 build-and-operate sites and 1 pharmacy. The build-and-operate records were removed on 2026-12-27: PMO decided they do not fit Wareed.' },
+      modon: { checkedAt: '2026-12-26T14:50:00Z', status: 'unavailable', connector: 'manual', outcome: 'blocked', authStatus: 'Site closed the connection', notes: '2026-12-26: modon.gov.sa closed the connection, so it was not checked. Last completed check 2026-12-09: no health-related opportunities.' },
       pif: { checkedAt: '2026-12-09T13:40:00Z', status: 'manual', connector: 'manual', outcome: 'full', notes: 'No open healthcare partnership opportunity found.' },
       tendersalerts: { checkedAt: '2026-12-09T13:40:00Z', status: 'unavailable', connector: 'html', outcome: 'blocked', authStatus: 'Site did not respond',
         notes: 'tendersalerts.com did not resolve / connection reset — confirm the correct address.' },
-      etimad: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', authStatus: 'Public visitor pages — no login',
+      etimad: { checkedAt: '2026-12-26T14:50:00Z', status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', authStatus: 'Public visitor pages — no login',
         notes: '2026-12-26: all 31 open healthcare-activity tenders, page 1 of general services, 23 keyword searches, plus supplier lists, announcements and qualifications (new). No new suitable open tender. Added: 2 supplier lists for pre-employment medical exams (Digital Government Authority, Cultural Development Fund). Left out: sports-fitness programme, radiotherapy, CT/MRI reading, SFDA labs, supplies. HRSD 123758 still at award stage, no result; the 3 closed tenders have no award yet. Limit: visitors see about 48 results per search.' },
-      nupco: { status: 'partial', connector: 'html', domainVerified: true, outcome: 'partial', reviewed: 80, authStatus: 'Lists public; bidding via iNUPCO / SADA (supplier login)',
+      nupco: { checkedAt: '2026-12-26T14:50:00Z', status: 'partial', connector: 'html', domainVerified: true, outcome: 'partial', reviewed: 80, authStatus: 'Lists public; bidding via iNUPCO / SADA (supplier login)',
         notes: '2026-12-26: all status filters read (up to 24 items shown per filter). Only one tender is open for bids, NPT0040/26 device rental (excluded); direct purchases are supplies. Added service tenders: NPT0054/25 home healthcare with laboratory items (preliminary results), NPT0012/24 reference-lab send-out tests (awarded), NPT0042/26 long-term care (under study). Left out: waste management, organ transport, catering, medicines, consumables, devices.' },
-      moh: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', authStatus: 'Public',
+      moh: { checkedAt: '2026-12-26T14:50:00Z', status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', authStatus: 'Public',
         notes: '2026-12-26: news latest 2026-12-22; announcements latest 2026-12-15 (e-consultation). No tender, PPP or partnership in the headlines. MOH tenders are published on Etimad.' },
-      ncp: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'partial', authStatus: 'Project pipeline public on investors.ncp.gov.sa; submissions need an investor account',
+      ncp: { checkedAt: '2026-12-26T14:50:00Z', status: 'operational', connector: 'html', domainVerified: true, outcome: 'partial', authStatus: 'Project pipeline public on investors.ncp.gov.sa; submissions need an investor account',
         notes: '2026-12-26: investors portal, hospital search — same five projects, no change; Umm Al-Qura qualification open until 2027-01-25. The main site ncp.gov.sa was under maintenance and not read. Added from a sector report (not an NCP page): planned medical-laboratories PPP in Riyadh and Jeddah.' },
       investsaudi: { checkedAt: '2026-12-22T22:00:00Z', status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', reviewed: 53, authStatus: 'Public (listing loads by script)',
         notes: '2026-12-22: healthcare sector — 53 listings read; 5 service opportunities added (laboratories, home healthcare, long-term care, virtual care, primary care). Left out: about 40 factory / localisation listings, hospitals, rehabilitation and dialysis (dialysis already tracked via MOH). Biotechnology and pharma: 30 listings, manufacturing and R&D, none added. The earlier "1 opportunity" came from a wrong sector link. Listings carry no dates: confirm each is still active.' },
