@@ -571,6 +571,8 @@ window.GTI = window.GTI || {};
     return (Date.parse(today) - Date.parse(rec.publicationDate)) / DAY <= 2;
   };
 
+  /* Our bid is already in (or decided): the submission deadline needs no more action from us. */
+  E.bidSubmitted = rec => ['submitted', 'evaluation', 'won', 'lost', 'contract_review', 'mobilization'].includes(rec.stage);
   E.isRelevant = rec => !['P5', 'EXCLUDED'].includes(rec.fit);
   E.isActiveRelevant = (rec, now) => rec.kind === 'tender' && E.tenderStatus(rec, now) === 'open' && E.isRelevant(rec) && !['no_bid', 'lost', 'closed_np'].includes(rec.stage);
 
@@ -692,6 +694,7 @@ window.GTI = window.GTI || {};
     if (rec.kind === 'plan') return { code: 'prepare_future', why: ['Procurement plan — not an active tender.'] };
     if (rec.kind === 'award') return { code: 'monitor_award', why: ['Historical award record.'] };
     const st = E.tenderStatus(rec, now);
+    if (E.bidSubmitted(rec) && st !== 'cancelled') return { code: 'monitor_award', why: ['Wareed bid submitted — follow the evaluation and award.'] };
     if (['closed', 'cancelled', 'awarded'].includes(st)) return { code: 'closed', why: ['Tender status: ' + st + '.'] };
     if (rec.fit === 'EXCLUDED') return { code: 'no_bid', why: ['Outside Wareed scope.'] };
     if (['unverified', 'pending_manual', 'conflicting', 'source_unavailable'].includes(rec.verification || 'unverified'))
@@ -770,8 +773,10 @@ window.GTI = window.GTI || {};
     if (k) { const hit = list.find(x => x.id !== rec.id && x.kind === rec.kind && E.dedupKey(x) === k); if (hit) return { match: hit, certainty: 'exact' }; }
     const t = E.norm(rec.titleOriginal);
     // No reference number (plans, PPP, investment pages): same official page + same title is the same record.
-    if (t && rec.officialUrl) {
-      const hit = list.find(x => x.id !== rec.id && x.kind === rec.kind && x.officialUrl === rec.officialUrl && E.norm(x.titleOriginal) === t);
+    // A record known only from a secondary source (e.g. a sector report) is matched on that page instead.
+    const page = x => x.officialUrl || x.secondaryUrl;
+    if (t && page(rec)) {
+      const hit = list.find(x => x.id !== rec.id && x.kind === rec.kind && page(x) === page(rec) && E.norm(x.titleOriginal) === t);
       if (hit) return { match: hit, certainty: 'exact' };
     }
     if (t && rec.publicationDate) {
@@ -1004,8 +1009,12 @@ window.GTI = window.GTI || {};
       // Applied only while the record still holds that earlier value; anything a user changed goes through the conflict path.
       const base = JSON.parse(JSON.stringify(dup.match));
       Object.entries(r.changed || {}).forEach(([k, c]) => { if (rec[k] != null && E.same(base[k], c.from)) { base[k] = rec[k]; base.evidence = base.evidence || {}; base.evidence[k] = rec.evidence[k]; } });
+      // Our own analyst note, when later findings make it outdated (a note the user rewrote no longer matches and is kept).
+      const cn = (r.changed || {}).analystNote;
+      if (cn && r.analyst && E.same(base.analystNote, cn.from)) base.analystNote = r.analyst.note;
       const m = E.merge(base, rec, label, now);
       if (r.wareedBid && !dup.match.bidDecision) S.applyPastBid(m.merged, r.wareedBid, label);
+      else if (r.wareedBid) S.advanceBid(m.merged, r.wareedBid, label);
       S.upsertOpp(m.merged, { auditNote: 'merge: ' + label, source: opts.source || 'import' });
       return Object.assign(out, { result: 'merged', conflicts: m.conflicts.length });
     }
@@ -1033,6 +1042,19 @@ window.GTI = window.GTI || {};
     if (b.note) rec.pastBidNote = b.note;
     rec.evidence = rec.evidence || {};
     rec.evidence.bidDecision = { origin: 'user', note: 'Retroactive record of a past Wareed bid (PMO): ' + (b.note || ''), at: S.nowIso(), by: label };
+  };
+
+  /* A bid this browser already tracks has progressed (e.g. submitted on Etimad): move the stage only when the record is a Bid
+     and still sits in one of the listed earlier stages. The recorded decision itself is never touched. */
+  S.advanceBid = function (rec, b, label) {
+    if (!(b.advanceFrom || []).includes(rec.stage) || !S.PAST_BID_STAGES.includes(b.stage)) return false;
+    if (!rec.bidDecision || !['bid', 'bid_partner'].includes(rec.bidDecision.decision)) return false;
+    rec.stage = b.stage;
+    if (b.submittedAt) rec.submittedAt = b.submittedAt;
+    if (b.note) rec.pastBidNote = b.note;
+    rec.evidence = rec.evidence || {};
+    rec.evidence.stage = { origin: 'user', note: 'Bid progress recorded by PMO: ' + (b.note || b.stage), at: S.nowIso(), by: label };
+    return true;
   };
 
   /* Bring the shared published snapshot (js/published.js) into PRODUCTION, once per snapshot version. */
@@ -1184,6 +1206,8 @@ window.GTI = window.GTI || {};
   const NUPCO_PLAN = 'https://www.nupco.com/%d8%a7%d9%84%d9%85%d9%86%d8%a7%d9%81%d8%b3%d8%a7%d8%aa/tenders-plan/';
   const NUPCO = 'الشركة الوطنية للشراء الموحد (نوبكو)';
   const IS = 'https://investsaudi.sa/investment-opportunities?sectorId=healthcare-and-devices';
+  const SL = 'https://tenders.etimad.sa/AnnouncementSuppliersTemplate/AnnouncementSuppliersTemplateDetailsForSuppliers?announcmentIdString=';
+  const BSF = 'https://argaamplus.s3.amazonaws.com/9aa700d2-bce7-4dd1-a78b-5e7895d800ec.pdf';
   const EXP = { contractExpiry: 'Estimate: planned start date on the Etimad page + contract term; not a published expiry date' };
   // One open Furas competition. big = hospital / medical city: needs an operator or investor partner.
   const furas = (ref, title, entity, region, city, date, time, years, fee, area, big) => ({
@@ -1195,9 +1219,9 @@ window.GTI = window.GTI || {};
       : { oppType: 'investment', fit: 'P2', entity: 'WG', note: 'Medical complex / centre that can host a Wareed laboratory branch. Wareed would lease the site, build and operate; read the booklet for permitted activity and minimum rent before deciding.' } });
   const qatif = (date, years) => furas('01-26-006103-24004', 'إنشاء وتشغيل وصيانة مدينة طبية وخدمات مساندة بحي البديعة مخطط 422/3 بمحافظة القطيف', 'أمانة المنطقة الشرقية — بلدية القطيف', 'EAS', 'القطيف', date, '10:00', years, 10000, '43,414.52', true);
   G.PUBLISHED = {
-    version: '2026-12-24.2',
-    capturedAt: '2026-12-24T10:50:00Z',
-    label: 'GTI 360 snapshot 2026-12-24 — Etimad, Furas, NCP, NUPCO, MOH rechecked; closed tenders Wareed did not join moved to their own stage',
+    version: '2026-12-26.1',
+    capturedAt: '2026-12-26T14:50:00Z',
+    label: 'GTI 360 snapshot 2026-12-26 — Insurance Authority bid submitted; Etimad supplier lists and NUPCO service tenders added',
     inferred: [],
     records: [
       /* ---- Etimad: open service tender ---- */
@@ -1206,9 +1230,9 @@ window.GTI = window.GTI || {};
         docFee: 1000, contractDuration: '12 شهر', guarantees: 'ضمان ابتدائي مطلوب؛ الضمان النهائي 5%',
         scope: 'تقديم الكشف الطبي المهني الخاص بالمرشحين الجدد، ويشمل فحوصات منها صورة الدم الكاملة (CBC). مكان التنفيذ: الرياض، جدة، الدمام.',
         officialUrl: ET + 'aXJvi7MLQEu+9xDcuAA7Dw==',
-        wareedBid: { decision: 'bid', stage: 'preparation', by: 'PMO Office', at: '2026-12-14',
-          rationale: 'Management approved bidding (December 2026); technical proposal in preparation.',
-          note: 'Bid in preparation — enquiries close 2026-12-17, submission and opening 2026-12-27. Commercial details are kept off this shared page.' } },
+        wareedBid: { decision: 'bid', stage: 'submitted', advanceFrom: ['preparation', 'review', 'exec_approval'], submittedAt: '2026-12-26', by: 'PMO Office', at: '2026-12-14',
+          rationale: 'Management approved bidding (December 2026).',
+          note: 'سُلّم العرض بنجاح عبر اعتماد في 2026-12-26، قبل الموعد النهائي بيوم. بانتظار فتح العروض ونتيجة التقييم. التفاصيل التجارية لا تُعرض في هذه الصفحة العامة.' } },
 
       /* ---- Etimad: open service tender (genetics) ---- */
       { officialPlatform: 'etimad', titleOriginal: 'منافسة تسلسل الجينوم الكامل لمركز الملك عبدالله العالمي للأبحاث الطبية بالرياض التابع لجامعة الملك سعود بن عبدالعزيز للعلوم الصحية بوزارة الحرس الوطني',
@@ -1244,7 +1268,8 @@ window.GTI = window.GTI || {};
         officialUrl: 'https://www.moh.gov.sa/en/ministry/mediacenter/news/pages/news-2026-10-04-001.aspx',
         secondaryUrl: 'https://www.moh.gov.sa/en/ministry/mediacenter/ads/pages/ads-2026-05-04-001.aspx',
         entryClosed: 'Qualification is over: 12 bidders qualified (MOH, 2026-10-04); Wareed is not among them.',
-        analyst: { oppType: 'ppp', fit: 'P3', entity: 'PARTNER', note: 'Qualification closed (Wareed not qualified). Approach qualified consortia now for lab testing of dialysis patients and home-dialysis nursing as subcontractor.' } },
+        analyst: { oppType: 'ppp', fit: 'P3', entity: 'PARTNER', note: 'عاجل: ذكرت الصحافة (NewSpens، أكتوبر 2026) أن مرحلة طلب العروض بدأت في 2026-10-19 للائتلافات الـ12 المؤهلة، ولم نجد موعد التقديم. المطلوب: التواصل معها الآن لعرض تحاليل مرضى الغسيل الكلوي والتمريض المنزلي كمقاول من الباطن، قبل أن تُغلق عروضها.' },
+        changed: { analystNote: { from: 'Qualification closed (Wareed not qualified). Approach qualified consortia now for lab testing of dialysis patients and home-dialysis nursing as subcontractor.' } } },
       { officialPlatform: 'ncp', titleOriginal: 'استكمال وتشغيل مستشفى جامعة أم القرى (شراكة بين القطاعين العام والخاص)', titleEn: 'Completion and Operation of Umm Al-Qura University Hospital (PPP)',
         issuingEntity: 'جامعة أم القرى والمركز الوطني للتخصيص', procurementType: 'OTHER', region: 'MAK', city: 'مكة المكرمة',
         scope: 'PPP to complete and operate Umm Al-Qura University Hospital, Makkah Region. EOI stage closed; 28 Sep 2026 NCP published 73 interested companies incl. 14 operators (AMI, Andalusia, Aster DM, Dallah, Dr. Sulaiman Al Habib, Fakeeh Care, InterHealth Canada, Saudi German Hospital, National Medical Care, Specialized Medical Company, Tamkeen, Twareat, IGHS, Marengo Asia) and 5 equipment & services companies.',
@@ -1285,7 +1310,8 @@ window.GTI = window.GTI || {};
         officialUrl: IS, analyst: { oppType: 'investment', fit: 'P1', entity: 'WML', note: 'Exact match with Wareed Medical Laboratories. Standing listing without dates: confirm with Invest Saudi that it is still active before any study.' } },
       { officialPlatform: 'investsaudi', titleOriginal: 'Home Healthcare', titleAr: 'الرعاية الصحية المنزلية (شراكة بين القطاعين)', issuingEntity: 'Invest Saudi (Ministry of Investment)', procurementType: 'OTHER', region: 'MULTI', city: 'Riyadh, Dammam',
         scope: 'Home healthcare services by doctors, nurses and therapists in Riyadh and Dammam through a public-private partnership. No investment size, reference number or deadline is printed.',
-        officialUrl: IS, analyst: { oppType: 'ppp', fit: 'P1', entity: 'WHH', note: 'Exact match with Wareed Home Healthcare. Standing listing without dates: confirm status with Invest Saudi / NCP — no matching project is on the NCP investors portal today.' } },
+        officialUrl: IS, analyst: { oppType: 'ppp', fit: 'P1', entity: 'WHH', note: 'مطابق لنشاط وريد للرعاية المنزلية. إبداء الرغبة أُغلق في 2023-04-13 (وزارة الصحة). تقرير BSF Capital (2026-06-23) يذكره ضمن المشاريع القائمة: عقد خدمات 10 سنوات لنحو 10,000 مريض. المرحلة الحالية والمتنافسون غير مؤكدين. المطلوب: سؤال المركز الوطني للتخصيص عن الحالة، ثم عرض الشراكة على المتنافسين.' },
+        changed: { analystNote: { from: 'Exact match with Wareed Home Healthcare. Standing listing without dates: confirm status with Invest Saudi / NCP — no matching project is on the NCP investors portal today.' } } },
       { officialPlatform: 'investsaudi', titleOriginal: 'Long Term Care and Skilled Nursing Homes', titleAr: 'الرعاية طويلة الأمد ودور التمريض (شراكة بين القطاعين)', issuingEntity: 'Invest Saudi (Ministry of Investment)', procurementType: 'OTHER', region: 'MULTI', city: 'Riyadh, Dammam',
         scope: 'Build, operate and maintain long-term care and skilled-nursing facilities in Riyadh and Dammam, including clinical care, through a public-private partnership. No investment size, reference number or deadline is printed.',
         officialUrl: IS, analyst: { oppType: 'ppp', fit: 'P3', entity: 'PARTNER', note: 'Partner role: lab testing and home follow-up with a long-term-care operator. Status to be confirmed with Invest Saudi.' } },
@@ -1335,7 +1361,8 @@ window.GTI = window.GTI || {};
         procurementType: 'FRAMEWORK', region: 'RIY', city: 'الرياض', publicationDate: '2025-07-07', deadlineDate: '2025-08-07', deadlineTime: '09:59', docFee: 1000, contractDuration: '18 شهر', bidders: 15,
         awardedCompany: 'مستشفى أنفاس الراحة الطبية؛ مديدة للرعاية الطبية؛ الاختيار العربي للرعاية الممتدة؛ مستشفى الحياة الوطني', valueAwarded: 226435000, contractExpiry: '2027-02-25', estimated: EXP,
         scope: 'اتفاقية إطارية مفتوحة لشراء خدمات الرعاية المديدة والمنزلية من القطاع الخاص. ترسية جزئية على أربع شركات، لكل منها 56,608,750 ريال (المجموع محسوب). تقدم 15 متنافساً.',
-        officialUrl: ET + 'jbqcVo6nMmwGMeKi848sNQ==', analyst: { oppType: 'hist_award', fit: 'P1', entity: 'WHH', note: 'Top watch item: the 18-month agreement is estimated to end around February 2027, so a new round is possible. Nothing has been announced — contact the National Center for Health Insurance now about provider requirements.' } },
+        officialUrl: ET + 'jbqcVo6nMmwGMeKi848sNQ==', analyst: { oppType: 'hist_award', fit: 'P1', entity: 'WHH', note: 'تنتهي هذه الاتفاقية تقديراً في فبراير 2027. تبيّن في 2026-12-26 أن شراء الرعاية المديدة لمستفيدي المركز طُرح عبر نوبكو (NPT0042/26) وأُغلق في 2026-09-20. لم نجد طرحاً جديداً للرعاية المنزلية باسم المركز. المطلوب: سؤال المركز هل ستُشترى الرعاية المنزلية ضمن منافسة نوبكو NPT0054/25 أم بطرح مستقل.' },
+        changed: { analystNote: { from: 'Top watch item: the 18-month agreement is estimated to end around February 2027, so a new round is possible. Nothing has been announced — contact the National Center for Health Insurance now about provider requirements.' } } },
       { kind: 'award', officialPlatform: 'etimad', titleOriginal: 'تقديم خدمات الرعاية الصحية المنزلية', issuingEntity: 'مستشفى قوى الأمن بمنطقة الرياض', referenceNumber: '260139010188', tenderNumber: '2606', procurementType: 'PUBLIC', region: 'RIY', city: 'الرياض',
         publicationDate: '2026-02-04', deadlineDate: '2026-03-30', deadlineTime: '09:50', docFee: 1000, contractDuration: '3 سنة', bidders: 18, awardedCompany: 'الشركة الوطنية للرعاية الطبية', valueAwarded: 22739663, contractExpiry: '2029-04-30', estimated: EXP,
         scope: 'رعاية صحية منزلية (طبية وتمريضية وتأهيلية) للمرضى المحالين من المستشفى. تقدم 18 متنافساً، خمسة منهم مطابقون فنياً، ورست على أقل عرض مطابق.',
@@ -1364,6 +1391,47 @@ window.GTI = window.GTI || {};
         deadlineDate: '2026-05-24', deadlineTime: '09:59', docFee: 200, contractDuration: '30 يوم', bidders: 1, awardedCompany: 'الشركة السعودية للتشخيص المحدودة', valueAwarded: 96140,
         scope: 'شراء مباشر لتحاليل تطابق الأنسجة لمرضى الكلى والمتبرعين. متقدم واحد فقط.',
         officialUrl: ET + 'zvaXiLRTq0B6PA39Ld7O1A==', analyst: { oppType: 'hist_award', fit: 'P1', entity: 'WML', note: 'Send-out testing awarded to a single bidder; register with the hospital for the next direct purchase.' } },
+
+      /* ---- 2026-12-26: Etimad SUPPLIER LISTS (قوائم الموردين) — a buyer invites the companies on its list to limited tenders / direct purchases.
+              Not a tender: no closing date is printed. ---- */
+      { officialPlatform: 'etimad', titleOriginal: 'توفير فحص اللياقة الطبي لمرشحي التوظيف', issuingEntity: 'هيئة الحكومة الرقمية', referenceNumber: '231242002260', procurementType: 'PREQUAL', region: 'RIY', publicationDate: '2023-12-05',
+        eligibility: 'التصنيف في المجال الطبي؛ المرفقات: السجل التجاري وملف تعريفي بالشركة.',
+        scope: 'قائمة موردين عامة على منصة اعتماد (وليست منافسة مطروحة): تُستخدم لدعوة المسجلين فيها إلى منافسة محدودة لفحص اللياقة الطبية لمرشحي التوظيف. الحالة في 2026-12-26: معتمدة، ولا يوجد تاريخ إغلاق معروض. للتواصل: CS@DGA.GOV.SA — 0114522417.',
+        officialUrl: SL + 'XmCM1SEYlw9IpghqYNXJ*@@**w==', estimated: { publicationDate: 'Converted from the Hijri date on the page (21/05/1445)', region: 'Inferred from the entity head office; the list page does not limit the region' },
+        analyst: { oppType: 'prequal', fit: 'P1', entity: 'WML', note: 'المطلوب: التقدم للانضمام إلى القائمة من حساب وريد في اعتماد. القائمة قديمة (ديسمبر 2023)، فيُتأكد من الجهة أولاً أنها ما زالت تستقبل موردين.' } },
+      { officialPlatform: 'etimad', titleOriginal: 'الفحص الطبي للموظفين الجدد', issuingEntity: 'صندوق التنمية الثقافي', referenceNumber: '250442016746', procurementType: 'PREQUAL', region: 'RIY', city: 'الرياض', publicationDate: '2025-04-28',
+        eligibility: 'مجمع متخصص؛ مشاريع سابقة مشابهة؛ داخل مدينة الرياض.',
+        scope: 'قائمة موردين خاصة على منصة اعتماد (وليست منافسة مطروحة): تُستخدم للشراء المباشر لخدمة الفحص الطبي للموظفين الجدد. الحالة في 2026-12-26: معتمدة، ولا يوجد تاريخ إغلاق معروض. للتواصل: vendor@cdf.gov.sa — 0115156056.',
+        officialUrl: SL + 'tYxdh5GwQYOWZVEykQe2gQ==', estimated: { publicationDate: 'Converted from the Hijri date on the page (30/10/1446)' },
+        analyst: { oppType: 'prequal', fit: 'P1', entity: 'WML', note: 'المطلوب: مراسلة الصندوق وطلب الانضمام إلى القائمة مع إرفاق المشاريع المشابهة. يُتأكد من شرط «مجمع متخصص»: هل يُقبل مختبر، أم يلزم مجمع طبي شريك؟' } },
+
+      /* ---- 2026-12-26: NUPCO service tenders (lab and care services, not supply) ---- */
+      { officialPlatform: 'nupco', titleOriginal: 'منافسة تقديم خدمات الرعاية الصحية المنزلية', issuingEntity: NUPCO, beneficiaryEntity: 'الجهات الصحية الحكومية في المملكة', referenceNumber: 'NPT0054/25', procurementType: 'FRAMEWORK', region: 'MULTI',
+        publicationDate: '2025-12-01', deadlineDate: '2026-03-03', docFee: 13225, contractDuration: '36 شهر (ثبات الأسعار من تاريخ النتائج النهائية)',
+        awardedCompany: 'Preliminary results 2026-08-27 (laboratory items): Middle East Healthcare; Anfas Medical Care; Canadian Medical Center; Twareat Medical Care; Globcare; Sajaya Medical Care; Al Hammadi; Sultan Bin Abdulaziz Humanitarian City; International Extended Care Center; CMRC Saudi Arabia; Right Care; Dr. Soliman Fakeeh Hospital; Hayat National Hospital; National Medical Care; Future Care Trading; Sanar Trading; Ebrahim M. Almana & Bros; Dr. Sulaiman Al Habib',
+        accreditations: 'سباهي (CBAHI) ساري المفعول؛ خبرة موثقة سنة على الأقل خلال آخر ثلاث سنوات',
+        scope: 'رعاية صحية منزلية لكل الجهات المستفيدة في المملكة (43 بنداً). تشمل خمسة بنود للتحاليل المخبرية المنزلية بكميات تقديرية 107,086 خدمة سنوياً (321,258 خلال ثلاث سنوات): مختبر 1 = 21,837، مختبر 2 = 60,766، مختبر 3 = 18,630، مختبر 4 = 5,853، مختبر 5 = 0. الحالة في 2026-12-26: النتائج الأولية فقط، ولم تُعلن النهائية.',
+        officialUrl: 'https://www.nupco.com/tender/%D9%85%D9%86%D8%A7%D9%81%D8%B3%D8%A9-%D8%AA%D9%82%D8%AF%D9%8A%D9%85-%D8%AE%D8%AF%D9%85%D8%A7%D8%AA-%D8%A7%D9%84%D8%B1%D8%B9%D8%A7%D9%8A%D8%A9-%D8%A7%D9%84%D8%B5%D8%AD%D9%8A%D8%A9-%D8%A7%D9%84%D9%85/',
+        analyst: { oppType: 'partnership', fit: 'P3', entity: 'PARTNER', note: 'أهم فرصة شراكة حالياً: عرض خدمة سحب العينات والتحاليل المنزلية على الشركات الفائزة أولياً (18 شركة في بنود التحاليل). التعاقد من الباطن يحتاج موافقة نوبكو الكتابية (البند 4.4). التقديم المباشر مغلق منذ 2026-03-03.' } },
+      { kind: 'award', officialPlatform: 'nupco', titleOriginal: 'منافسة تقديم نتائج فحوصات مخبرية عن طريق إرسالها لمختبرات مرجعية', issuingEntity: NUPCO, beneficiaryEntity: 'الجهات الصحية الحكومية في المملكة', referenceNumber: 'NPT0012/24', procurementType: 'FRAMEWORK', region: 'MULTI',
+        publicationDate: '2024-03-28', deadlineDate: '2024-05-26', docFee: 28750, contractDuration: '3 سنة (ثبات الأسعار من تاريخ النتائج النهائية)', awardDate: '2024-12-03', contractExpiry: '2027-12-03',
+        awardedCompany: 'Among the winners: Genalive Medical Company; Advanced Laboratory Services; Saudi Diagnostic Limited; Specialized Medical Company; Pharmaceutical Investments Company; Business Center NGHA',
+        accreditations: 'اعتمادات المختبر المرجعي المذكورة في الكراسة: CAP، ISO 15189، CLIA، AABB، سباهي (CBAHI)، JCI',
+        scope: 'شراء نتائج الفحوصات المرسلة إلى مختبرات مرجعية لكل الجهات الصحية الحكومية: أكثر من 1,900 بند فحص، منها فحوصات وراثية (إكسوم وجينوم) ومناعة وأحياء دقيقة وفيروسات. الدفع لكل نتيجة مقبولة. يجوز التقديم على بند مفرد أو مجموعة كاملة، والتضامن مسموح. الأسعار ثابتة ثلاث سنوات من النتائج النهائية، وقابلة للتمديد سنة كحد أقصى.',
+        officialUrl: 'https://www.nupco.com/tender/%D9%85%D9%86%D8%A7%D9%81%D8%B3%D8%A9-%D8%AA%D9%82%D8%AF%D9%8A%D9%85-%D9%86%D8%AA%D8%A7%D8%A6%D8%AC-%D9%81%D8%AD%D9%88%D8%B5%D8%A7%D8%AA-%D9%85%D8%AE%D8%A8%D8%B1%D9%8A%D8%A9-%D8%B9%D9%86-%D8%B7%D8%B1-3/',
+        estimated: { awardDate: 'Date printed on the final-awards file marked "2nd Final Awards" (03/12/2024)', contractExpiry: 'Estimate: final-awards file date + 3-year price validity; may be extended by up to one year' },
+        analyst: { oppType: 'hist_award', fit: 'P1', entity: 'WML', note: 'أهم منافسة قادمة لمختبرات وريد: الأسعار الحالية تنتهي تقديراً في ديسمبر 2027، والطرح الجديد متوقع خلال 2027 (تقدير، ولا يوجد إعلان). المطلوب الآن: التسجيل كمورد لدى نوبكو، وتحديد الفحوصات التي تجريها وريد من قائمة البنود، ومراجعة الاعتمادات المطلوبة، وبحث اتفاقية مع مختبر مرجعي دولي.' } },
+      { officialPlatform: 'nupco', titleOriginal: 'الإتفاقية الإطارية المفتوحة لخدمات الرعاية المديدة لمستفيدي مركز التأمين الصحي الوطني والقطاعات الصحية الأخرى', issuingEntity: NUPCO, beneficiaryEntity: 'مركز التأمين الصحي الوطني والقطاعات الصحية الحكومية الأخرى', referenceNumber: 'NPT0042/26', procurementType: 'FRAMEWORK', region: 'MULTI',
+        publicationDate: '2026-08-05', deadlineDate: '2026-09-20', docFee: 27715, contractDuration: '36 شهر من الترسية النهائية (قابلة للتمديد 12 شهر)',
+        scope: 'رعاية مديدة داخل منشآت صحية خاصة مرخصة ومعتمدة: 67 بنداً في مناطق المملكة. السعر اليومي للمريض يشمل التحاليل المخبرية (صورة الدم، وظائف الكلى والكبد، المزارع، فحوصات الفيروسات، فيتامين د، الدهون) دون مقابل منفصل. الحالة في 2026-12-26: تحت الدراسة، ولم تُعلن النتائج.',
+        officialUrl: 'https://www.nupco.com/tender/%d8%a7%d9%84%d8%a5%d8%aa%d9%81%d8%a7%d9%82%d9%8a%d8%a9-%d8%a7%d9%84%d8%a5%d8%b7%d8%a7%d8%b1%d9%8a%d8%a9-%d8%a7%d9%84%d9%85%d9%81%d8%aa%d9%88%d8%ad%d8%a9-%d9%84%d8%ae%d8%af%d9%85%d8%a7%d8%aa-%d8%a7/',
+        analyst: { oppType: 'partnership', fit: 'P3', entity: 'PARTNER', note: 'التقديم مغلق، والتنويم خارج نشاط وريد. المطلوب عند إعلان النتائج: عرض خدمات المختبر على المراكز الفائزة، لأن التحاليل على حسابها ضمن السعر اليومي.' } },
+
+      /* ---- 2026-12-26: planned PPP known only from a sector report (no official page found) ---- */
+      { kind: 'plan', officialPlatform: 'ncp', titleOriginal: 'Medical Laboratories – Riyadh and Jeddah (upcoming PPP)', titleAr: 'المختبرات الطبية — الرياض وجدة (مشروع تخصيص مرتقب)', issuingEntity: 'وزارة الصحة والمركز الوطني للتخصيص', procurementType: 'OTHER', region: 'MULTI', city: 'الرياض، جدة',
+        contractDuration: '15 سنة (متوقعة)',
+        scope: 'مشروع تخصيص مرتقب: تعتزم وزارة الصحة طرح شراكات لتطوير وتجهيز وتشغيل مختبرات تشخيصية متقدمة في الرياض وجدة (كيمياء سريرية، أحياء دقيقة، أمراض دم، تشخيص جزيئي). المصدر الوحيد: تقرير القطاع الصحي من BSF Capital بتاريخ 2026-06-23. لم نجد له صفحة رسمية، ولا موعد طرح.',
+        secondaryUrl: BSF, analyst: { oppType: 'ppp', fit: 'P1', entity: 'WML', note: 'مطابق تماماً لنشاط مختبرات وريد، لكنه غير مؤكد رسمياً. المطلوب: سؤال المركز الوطني للتخصيص ووزارة الصحة عن حالة المشروع وموعد إبداء الرغبة، والبدء في اختيار شريك.' } },
     ],
     // Shipped in snapshot 2026-12-09.1 and judged unsuitable by PMO (supply / maintenance / non-medical lab).
     withdrawn: [
@@ -1383,22 +1451,22 @@ window.GTI = window.GTI || {};
     // Per source, what was actually checked (shown on the Sources page). checkedAt = when it was really last checked;
     // without it, the source was checked in this cycle (capturedAt).
     sources: {
-      healthholding: { checkedAt: '2026-12-22T22:00:00Z', status: 'partial', connector: 'portal', domainVerified: true, outcome: 'partial', authStatus: 'Ataa supplier portal proc.health.sa — login required',
-        notes: '2026-12-22: Health Holding site-lease offers on Furas read — cafés, ATMs, shops, telecom towers, parking and an administrative building only; no lab or care service. Service competitions stay on the Ataa supplier portal (Wareed supplier account needed) and were not read.' },
-      furas: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', reviewed: 16, authStatus: 'Public listing and detail pages; investor login to buy the booklet and apply',
-        notes: '2026-12-24: health-activity filter shows 15 open items — 14 already tracked and 1 pharmacy (left out); no new one. The 15 tracked opportunities were re-read on their own pages: 14 unchanged; Qatif medical city moved to 2027-03-29 with a 50-year term, and is now listed under another activity.' },
-      modon: { checkedAt: '2026-12-09T13:40:00Z', status: 'manual', connector: 'manual', outcome: 'full', notes: 'No health-related opportunities found.' },
+      healthholding: { status: 'partial', connector: 'portal', domainVerified: true, outcome: 'partial', reviewed: 1, authStatus: 'Ataa public list ataa.health.sa; documents and bidding need a supplier login',
+        notes: '2026-12-26: Ataa now has a public competitions list. One active competition only: T-2026-0045 catering services (not relevant). News: latest 2026-12-20, nothing relevant. Competitions visible only after supplier login were not read.' },
+      furas: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', reviewed: 15, authStatus: 'Public listing and detail pages; investor login to buy the booklet and apply',
+        notes: '2026-12-26: health-activity filter shows the same 15 open items — 14 tracked and 1 pharmacy (left out); remaining days match the tracked dates. Qatif medical city page re-read: unchanged (2027-03-29, 50 years). No new opportunity.' },
+      modon: { status: 'unavailable', connector: 'manual', outcome: 'blocked', authStatus: 'Site closed the connection', notes: '2026-12-26: modon.gov.sa closed the connection, so it was not checked. Last completed check 2026-12-09: no health-related opportunities.' },
       pif: { checkedAt: '2026-12-09T13:40:00Z', status: 'manual', connector: 'manual', outcome: 'full', notes: 'No open healthcare partnership opportunity found.' },
       tendersalerts: { checkedAt: '2026-12-09T13:40:00Z', status: 'unavailable', connector: 'html', outcome: 'blocked', authStatus: 'Site did not respond',
         notes: 'tendersalerts.com did not resolve / connection reset — confirm the correct address.' },
       etimad: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', authStatus: 'Public visitor pages — no login',
-        notes: '2026-12-24: all 46 open healthcare-activity tenders, page 1 of general services, and 15 keyword searches. New: colonoscopy screening services, King Fahd Armed Forces Hospital Jeddah (partner role, until 2027-01-07). Left out: radiotherapy, CT/MRI reading, SFDA laboratory inspection-maintenance-calibration, supplies. Insurance Authority exams (2026-12-27 10:00) and genome (2026-12-30) unchanged. HRSD 123758 still at award stage, no result; the 3 closed tenders have no award yet. Limit: visitors see about 48 results per search.' },
-      nupco: { status: 'partial', connector: 'html', domainVerified: true, outcome: 'partial', reviewed: 24, authStatus: 'Lists public; bidding via iNUPCO / SADA (supplier login)',
-        notes: 'Open list 2026-12-24: 24 items (newest NDP1169/26) — medicines, consumables, lab items, devices, equipment rental and supply frameworks (excluded). NPT0048/26 home-care devices with associated services is still under study (device supply, excluded). No service tender.' },
+        notes: '2026-12-26: all 31 open healthcare-activity tenders, page 1 of general services, 23 keyword searches, plus supplier lists, announcements and qualifications (new). No new suitable open tender. Added: 2 supplier lists for pre-employment medical exams (Digital Government Authority, Cultural Development Fund). Left out: sports-fitness programme, radiotherapy, CT/MRI reading, SFDA labs, supplies. HRSD 123758 still at award stage, no result; the 3 closed tenders have no award yet. Limit: visitors see about 48 results per search.' },
+      nupco: { status: 'partial', connector: 'html', domainVerified: true, outcome: 'partial', reviewed: 80, authStatus: 'Lists public; bidding via iNUPCO / SADA (supplier login)',
+        notes: '2026-12-26: all status filters read (up to 24 items shown per filter). Only one tender is open for bids, NPT0040/26 device rental (excluded); direct purchases are supplies. Added service tenders: NPT0054/25 home healthcare with laboratory items (preliminary results), NPT0012/24 reference-lab send-out tests (awarded), NPT0042/26 long-term care (under study). Left out: waste management, organ transport, catering, medicines, consumables, devices.' },
       moh: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', authStatus: 'Public',
-        notes: 'News 2026-12-24: latest item 2026-12-22 (flu vaccination call); announcements: latest 2026-08-15. No tender, PPP or partnership in the headlines. MOH tenders are published on Etimad.' },
-      ncp: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', authStatus: 'Project pipeline public on investors.ncp.gov.sa; submissions need an investor account',
-        notes: '2026-12-24: hospital search — same five projects, no change. Umm Al-Qura University Hospital qualification open until 2027-01-25; Imam Abdulrahman bin Faisal and King Khalid (Abha) university hospitals — project document completed, not tendered; dialysis PPP — qualification closed.' },
+        notes: '2026-12-26: news latest 2026-12-22; announcements latest 2026-12-15 (e-consultation). No tender, PPP or partnership in the headlines. MOH tenders are published on Etimad.' },
+      ncp: { status: 'operational', connector: 'html', domainVerified: true, outcome: 'partial', authStatus: 'Project pipeline public on investors.ncp.gov.sa; submissions need an investor account',
+        notes: '2026-12-26: investors portal, hospital search — same five projects, no change; Umm Al-Qura qualification open until 2027-01-25. The main site ncp.gov.sa was under maintenance and not read. Added from a sector report (not an NCP page): planned medical-laboratories PPP in Riyadh and Jeddah.' },
       investsaudi: { checkedAt: '2026-12-22T22:00:00Z', status: 'operational', connector: 'html', domainVerified: true, outcome: 'full', reviewed: 53, authStatus: 'Public (listing loads by script)',
         notes: '2026-12-22: healthcare sector — 53 listings read; 5 service opportunities added (laboratories, home healthcare, long-term care, virtual care, primary care). Left out: about 40 factory / localisation listings, hospitals, rehabilitation and dialysis (dialysis already tracked via MOH). Biotechnology and pharma: 30 listings, manufacturing and R&D, none added. The earlier "1 opportunity" came from a wrong sector link. Listings carry no dates: confirm each is still active.' },
     },
@@ -1457,7 +1525,8 @@ window.GTI = window.GTI || {};
     const h = E.hoursLeft(rec);
     let cls = 'dl', txt;
     if (st === 'cancelled') return `<span class="dl muted">${U.lab('tenderStatus', 'cancelled')}</span>`;
-    if (h <= 0) { cls += ' past'; txt = U.t('closed'); } else if (h < 72) { cls += ' crit'; txt = h < 48 ? Math.floor(h) + ' ' + U.t('hours_left') : Math.ceil(h / 24) + ' ' + U.t('days_left'); }
+    if (h > 0 && E.bidSubmitted(rec)) txt = U.esc(U.tl(['Bid submitted', 'سُلّم العرض']));
+    else if (h <= 0) { cls += ' past'; txt = U.t('closed'); } else if (h < 72) { cls += ' crit'; txt = h < 48 ? Math.floor(h) + ' ' + U.t('hours_left') : Math.ceil(h / 24) + ' ' + U.t('days_left'); }
     else { if (h < 168) cls += ' warn'; txt = Math.ceil(h / 24) + ' ' + U.t('days_left'); }
     return `<span class="${cls}">${txt}</span><div class="muted small">${U.date(rec.deadlineDate)}${rec.deadlineTime ? ' ' + U.esc(rec.deadlineTime) : ''}</div>`;
   };
@@ -1604,8 +1673,8 @@ window.GTI = window.GTI || {};
     core_lab: [['Core laboratory', 'المختبرات — أساسية'], r => ['WML', 'JOINT'].includes(r.entity) && r.fit === 'P1' && r.kind === 'tender'],
     core_home: [['Core home healthcare', 'الرعاية المنزلية — أساسية'], r => ['WHH', 'JOINT'].includes(r.entity) && r.fit === 'P1' && r.kind === 'tender'],
     genetics: [['Genetics & research', 'الوراثة والأبحاث'], r => r.classification && r.classification.groups && (r.classification.groups.includes('genetics') || r.classification.groups.includes('research'))],
-    closing72: [['Closing within 72 hours', 'تغلق خلال 72 ساعة'], r => { const h = E.hoursLeft(r); return E.isActiveRelevant(r) && h > 0 && h <= 72; }],
-    closing7: [['Closing within 7 days', 'تغلق خلال 7 أيام'], r => { const h = E.hoursLeft(r); return E.isActiveRelevant(r) && h > 0 && h <= 168; }],
+    closing72: [['Closing within 72 hours', 'تغلق خلال 72 ساعة'], r => { const h = E.hoursLeft(r); return E.isActiveRelevant(r) && !E.bidSubmitted(r) && h > 0 && h <= 72; }],
+    closing7: [['Closing within 7 days', 'تغلق خلال 7 أيام'], r => { const h = E.hoursLeft(r); return E.isActiveRelevant(r) && !E.bidSubmitted(r) && h > 0 && h <= 168; }],
     partnerships: [['Strategic partnerships', 'الشراكات الاستراتيجية'], r => r.fit === 'P3' || r.entity === 'PARTNER' || ['partnership', 'ppp'].includes(r.oppType)],
     pending_verif: [['Pending verification', 'بانتظار التحقق'], r => ['pending_manual', 'unverified', 'conflicting', 'partially_verified', 'official_restricted'].includes(r.verification)],
     future: [['Future procurement pipeline', 'الفرص المستقبلية'], r => r.kind === 'plan' && !r.linkedId],
@@ -1826,7 +1895,7 @@ window.GTI = window.GTI || {};
         <div class="meta"><span><b>${T2('Issuer', 'الجهة')}:</b> ${U.val(o.issuingEntity)}</span><span><b>${T2('Reference', 'المرجع')}:</b> <span class="mono">${U.val(o.referenceNumber)}</span></span>
           <span><b>${T2('Entity', 'الكيان')}:</b> ${esc(U.lab('entity', o.entity))}</span><span><b>${T2('Owner', 'المسؤول')}:</b> ${esc(o.owner || '—')}</span><span><b>${T2('Stage', 'المرحلة')}:</b> ${esc(U.lab('stage', o.stage))}</span></div>
       </div>
-      <div class="ohead-r">${o.kind === 'tender' ? `<div class="countdown ${st === 'open' && h < 72 ? 'crit' : ''}">${st === 'open' ? `<b>${Math.floor(h / 24)}</b>${T2('d', 'ي')} <b>${Math.floor(h % 24)}</b>${T2('h', 'س')}<span>${T2('to submission deadline', 'على موعد التقديم')}</span>` : `<span>${esc(U.lab('tenderStatus', st))}</span>`}
+      <div class="ohead-r">${o.kind === 'tender' ? `<div class="countdown ${st === 'open' && h < 72 && !E.bidSubmitted(o) ? 'crit' : ''}">${st === 'open' && E.bidSubmitted(o) ? `<b style="font-family:inherit;font-size:16px;letter-spacing:0">${T2('Bid submitted', 'سُلّم العرض')}</b>` : st === 'open' ? `<b>${Math.floor(h / 24)}</b>${T2('d', 'ي')} <b>${Math.floor(h % 24)}</b>${T2('h', 'س')}<span>${T2('to submission deadline', 'على موعد التقديم')}</span>` : `<span>${esc(U.lab('tenderStatus', st))}</span>`}
         <div class="small muted">${o.deadlineDate ? U.dateBoth(o.deadlineDate) + (o.deadlineTime ? ' · ' + esc(o.deadlineTime) : ' · ' + T2('time not published', 'الوقت غير منشور')) : t('not_published')}</div></div>` : ''}
         ${U.sourceLinks(o, true)}
         <div class="row gap4">${S().can('edit') ? `<a class="btn sm" href="#/edit/${o.id}">${t('edit')}</a>` : ''}${S().can('delete') ? `<button class="btn sm ghost danger" data-act="delete">${t('del')}</button>` : ''}</div></div></div>
@@ -1841,7 +1910,9 @@ window.GTI = window.GTI || {};
   V.tabs.overview = o => {
     const c = o.classification;
     const k = o.kind;
-    return `<div class="cols2"><section class="panel"><h3>${L('Summary', 'الملخص')}</h3><dl class="fl">
+    const bidBox = o.submittedAt || o.pastBidNote ? `<div class="infobox"><b>${L('Wareed bid', 'عرض وريد')}: ${esc(U.lab('stage', o.stage))}</b>${o.submittedAt ? ` · ${L('submitted on', 'تاريخ التسليم')} ${U.dateBoth(o.submittedAt)}` : ''}${o.pastBidNote ? `<div>${esc(o.pastBidNote)}</div>` : ''}</div>` : '';
+    const noteBox = o.analystNote ? `<div class="infobox"><b>${L('Analyst note — what to do', 'ملاحظة المحلل — المطلوب')}</b><div dir="auto">${esc(o.analystNote)}</div></div>` : '';
+    return `${bidBox}${noteBox}<div class="cols2"><section class="panel"><h3>${L('Summary', 'الملخص')}</h3><dl class="fl">
       ${fr(L('Original title', 'العنوان الأصلي'), U.val(o.titleOriginal), o, 'titleOriginal')}${fr(L('Arabic title', 'العنوان بالعربية'), U.val(o.titleAr, 'not_verified'))}${fr(L('English title (translated)', 'العنوان بالإنجليزية (مترجم)'), U.val(o.titleEn, 'not_verified'))}
       ${fr(L('Issuing entity', 'الجهة المصدرة'), U.val(o.issuingEntity), o, 'issuingEntity')}${fr(L('Beneficiary entity', 'الجهة المستفيدة'), U.val(o.beneficiaryEntity))}
       ${fr(L('Tender number', 'رقم المنافسة'), U.val(o.tenderNumber))}${fr(L('Reference number', 'الرقم المرجعي'), U.val(o.referenceNumber), o, 'referenceNumber')}
@@ -2181,7 +2252,7 @@ window.GTI = window.GTI || {};
   V.command = function (el) {
     const m = V.metrics(); const L = all(); const r = '#/register?';
     const active = L.filter(o => E.isActiveRelevant(o));
-    const crit = active.filter(o => E.hoursLeft(o) <= 168).sort((a, b) => E.deadlineTs(a) - E.deadlineTs(b)).slice(0, 8);
+    const crit = active.filter(o => !E.bidSubmitted(o) && E.hoursLeft(o) <= 168).sort((a, b) => E.deadlineTs(a) - E.deadlineTs(b)).slice(0, 8);
     const top = active.map(o => ({ o, s: V.scoreOf(o) })).filter(x => x.s.value != null).sort((a, b) => (b.s.precise ? b.s.value : b.s.low) - (a.s.precise ? a.s.value : a.s.low)).slice(0, 6);
     const funnelStages = ['discovery', 'verification', 'screening', 'qualification', 'assessment', 'decision', 'preparation', 'submitted', 'evaluation', 'won'];
     const tenders = L.filter(o => o.kind === 'tender');
@@ -2247,7 +2318,7 @@ window.GTI = window.GTI || {};
   const hub = (key, title, base, intro) => function (el, p) {
     const L = all().filter(base); const act = L.filter(o => E.isActiveRelevant(o));
     el.innerHTML = head(title, intro, newBtns()) + `<div class="kpis sm">${kpi(t('k_active'), act.length, '#/register?preset=active')}${kpi(t('k_core'), act.filter(o => o.fit === 'P1').length, '#/register?fit=P1')}
-      ${kpi(t('k_7d'), act.filter(o => E.hoursLeft(o) <= 168).length, '#/register?preset=closing7', 'warn')}${kpi(t('k_need_verif'), L.filter(P('pending_verif')).length, '#/register?preset=pending_verif')}
+      ${kpi(t('k_7d'), act.filter(o => !E.bidSubmitted(o) && E.hoursLeft(o) <= 168).length, '#/register?preset=closing7', 'warn')}${kpi(t('k_need_verif'), L.filter(P('pending_verif')).length, '#/register?preset=pending_verif')}
       ${kpi(t('k_upcoming'), L.filter(P('future')).length, '#/pipeline')}${kpi(T2('Historical awards', 'ترسيات سابقة'), L.filter(o => o.kind === 'award').length, '#/awards')}</div><div id="reg"></div>`;
     V.register(el.querySelector('#reg'), { key, base, params: p, title });
   };
@@ -2321,7 +2392,7 @@ window.GTI = window.GTI || {};
       ${L.map(o => { const c = o.checklist || []; const done = c.filter(x => x.done).length; const next = c.filter(x => !x.done && x.due).sort((a, b) => a.due > b.due ? 1 : -1)[0];
         return `<tr class="${E.tenderStatus(o) === 'closed' && o.stage !== 'submitted' && o.stage !== 'evaluation' ? 'critrow' : ''}"><td><a href="#/opp/${o.id}?tab=bid">${esc(o.titleOriginal)}</a>${U.demoTag(o)}</td><td>${esc(U.lab('stage', o.stage))}</td><td>${U.deadline(o)}</td>
         <td>${c.length ? `<div class="prog"><span style="width:${done / c.length * 100}%"></span></div><span class="small">${done}/${c.length}</span>` : `<span class="nf small">${T2('No checklist', 'لا توجد قائمة')}</span>`}</td>
-        <td class="small">${next ? esc(next.item) + ' · ' + U.date(next.due) : '—'}</td><td>${o.execApproval ? '✓ ' + esc(o.execApproval.by) : `<span class="nf small">${T2('Pending', 'معلق')}</span>`}</td><td>${esc(o.owner || '—')}</td></tr>`; }).join('') || `<tr><td colspan="7" class="empty">${t('no_records')}</td></tr>`}</tbody></table>`;
+        <td class="small">${next ? esc(next.item) + ' · ' + U.date(next.due) : '—'}</td><td>${o.execApproval ? '✓ ' + esc(o.execApproval.by) : `<span class="nf small">${['submitted', 'evaluation'].includes(o.stage) ? T2('Not recorded here', 'غير مسجل هنا') : T2('Pending', 'معلق')}</span>`}</td><td>${esc(o.owner || '—')}</td></tr>`; }).join('') || `<tr><td colspan="7" class="empty">${t('no_records')}</td></tr>`}</tbody></table>`;
   };
 
   /* ======== Awards & competitor intelligence (§17) ======== */
